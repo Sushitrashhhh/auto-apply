@@ -23,6 +23,11 @@ export interface JobCandidateInput {
   roleTitle: string;
   roleType: string;
   jobUrl: string | null;
+  fundedColdOutreach?: {
+    fundingStage?: string | null;
+    fundingAmount?: string | null;
+    fundingDate?: string | null;
+  };
 }
 
 export interface TailoredOutput {
@@ -478,6 +483,9 @@ function deterministicTailor(
   if (/intern|fresher|junior|0-1|0-2|entry/i.test(job.roleTitle) || job.roleType === "internship" || job.roleType === "fresher") {
     score += 10;
   }
+  if (job.fundedColdOutreach) {
+    score = Math.max(score, 78);
+  }
   // Ensure verified software/AI/DevOps/QA engineering roles don't fall below threshold when ATS blocks JD text
   if (
     matchedSkills.length === 0 &&
@@ -492,7 +500,9 @@ function deterministicTailor(
   const reasons: string[] = [];
   if (matchedSkills.length > 0) reasons.push(`Skill overlap: ${matchedSkills.slice(0, 5).join(", ")}`);
   if (topProj) reasons.push(`Relevant project: ${topProj.name}`);
-  if (/intern|fresher/i.test(job.roleTitle) || job.roleType === "internship") {
+  if (job.fundedColdOutreach) {
+    reasons.push("funded_cold_outreach");
+  } else if (/intern|fresher/i.test(job.roleTitle) || job.roleType === "internship") {
     reasons.push("Matches intern/fresher target level");
   }
 
@@ -511,19 +521,43 @@ function deterministicTailor(
     ? `Recently I built ${topProj.name}${topProj.tech ? ` (${topProj.tech})` : ""}, where ${formattedBullet}.`
     : `I have hands-on experience shipping projects with ${topStackStr || "modern web & backend tools"}.`;
 
-  const linkLine = [profile.github, profile.portfolio].filter(Boolean).join(" | ");
-  const coverSubject = `Application: ${job.roleTitle} — ${profile.fullName}`;
-  const coverBody = [
-    `Hi ${job.companyName} team,`,
-    ``,
-    `I noticed you're hiring for ${job.roleTitle} and wanted to reach out directly. ${projMention}`,
-    ``,
-    `I'm available to start immediately${topStackStr ? ` and work hands-on with ${topStackStr}` : ""}. Attached my tailored 1-page resume${linkLine ? ` (${linkLine})` : ""}.`,
-    ``,
-    `Best,`,
-    `${profile.fullName}`,
-    profile.phone ? `${profile.email} | ${profile.phone}` : profile.email,
-  ].join("\n");
+  const proofUrl = process.env.PROOF_OF_WORK_URL?.trim() || "";
+  const powLine = proofUrl
+    ? ` I also built this automated outreach & resume-tailoring pipeline: ${proofUrl}.`
+    : "";
+  const linkLine = [profile.portfolio, profile.github].filter(Boolean).join(" | ");
+
+  const fundingBits = job.fundedColdOutreach
+    ? [job.fundedColdOutreach.fundingStage, job.fundedColdOutreach.fundingAmount]
+        .filter(Boolean)
+        .join(" ")
+    : "";
+  const coverSubject = job.fundedColdOutreach
+    ? `Software / AI Intern — ${job.companyName} (${profile.fullName})`
+    : `Application: ${job.roleTitle} — ${profile.fullName}`;
+  const coverBody = job.fundedColdOutreach
+    ? [
+        `Hi ${job.companyName} team,`,
+        ``,
+        `Congrats on${fundingBits ? ` your recent ${fundingBits} round` : " what you're building at " + job.companyName}! ${projMention}${powLine}`,
+        ``,
+        `I'm looking for a January software/AI engineering internship${topStackStr ? ` working with ${topStackStr}` : ""} and can start immediately. Attached my 1-page resume${linkLine ? ` (${linkLine})` : ""} — happy to take a quick build task if you're adding engineers.`,
+        ``,
+        `Best,`,
+        `${profile.fullName}`,
+        profile.phone ? `${profile.email} | ${profile.phone}` : profile.email,
+      ].join("\n")
+    : [
+        `Hi ${job.companyName} team,`,
+        ``,
+        `I noticed you're hiring for ${job.roleTitle} and wanted to reach out directly. ${projMention}${powLine}`,
+        ``,
+        `I'm available to start immediately${topStackStr ? ` and work hands-on with ${topStackStr}` : ""}. Attached my tailored 1-page resume${linkLine ? ` (${linkLine})` : ""}.`,
+        ``,
+        `Best,`,
+        `${profile.fullName}`,
+        profile.phone ? `${profile.email} | ${profile.phone}` : profile.email,
+      ].join("\n");
 
   const empName = employeeEmail ? extractEmployeeGreetingName(employeeEmail) : "";
   const referralSubject = `Quick referral request — ${job.roleTitle} at ${job.companyName}`;
@@ -579,7 +613,7 @@ async function callLlmTailor(
     "3. Keep ALL experience entries from MASTER PROFILE verbatim or lightly aligned (NEVER omit experience).",
     "4. Select ALL 3 projects from MASTER PROFILE ordered by JD relevance (preserve project links and keep all 3 bullets per project); lightly polish bullet wording to mirror JD terminology without fabricating facts.",
     "5. Write BOTH:",
-    "   - coverSubject & coverBody: concise 4-line direct application email to the company hiring team.",
+    "   - coverSubject & coverBody: concise 4-5 line direct application email to the company hiring team (or, if targetJob.fundedColdOutreach is present, a crisp founder/CTO note referencing their recent funding round and offering to start immediately as a January software/AI intern / take a quick build task). Include the proof-of-work URL if targetJob.proofOfWorkUrl is non-null.",
     "   - referralSubject & referralBody: concise 4-line polite referral request email to an employee/engineer/founder at the company asking if they'd refer the candidate for the role.",
     "JSON schema:",
     "{",
@@ -622,6 +656,8 @@ async function callLlmTailor(
       companyDescription: job.description,
       jdSnippet: jdText,
       employeeGreetingName: empName || null,
+      fundedColdOutreach: job.fundedColdOutreach ?? null,
+      proofOfWorkUrl: process.env.PROOF_OF_WORK_URL?.trim() || null,
     },
   });
 

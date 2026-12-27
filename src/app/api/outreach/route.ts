@@ -8,6 +8,7 @@ import {
   scoreAndTailorJob,
 } from "@/lib/outreach-engine";
 import {
+  isAggregatorCompanyName,
   isBigMncCompany,
   isStrictSoftwareInternRole,
   OUTREACH_ELIGIBLE_ROLE_TYPES,
@@ -146,6 +147,7 @@ export async function POST(request: NextRequest) {
     for (const op of openings) {
       if (!isStrictSoftwareInternRole(op.title, op.startup.name)) continue;
       if (isBigMncCompany(op.startup.name)) continue;
+      if (isAggregatorCompanyName(op.startup.name)) continue;
       if (pickedStartups.has(op.startupId)) continue;
       if (seenStartupType.has(`${op.startupId}::firm_application`) && seenStartupType.has(`${op.startupId}::employee_referral`)) {
         continue;

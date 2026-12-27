@@ -1,4 +1,5 @@
 import { ensureDbConnected } from "../src/lib/prisma";
+import { pruneOldJobOpenings } from "../src/lib/prune-jobs";
 import { executeScoutRun } from "../src/lib/scout-runner";
 import { NCR_CITIES } from "../src/lib/types";
 
@@ -68,6 +69,12 @@ async function main() {
     upserted: result.upserted,
     metrics: result.metrics,
   });
+  const pruned = await pruneOldJobOpenings();
+  if (pruned.deleted > 0) {
+    console.log(
+      `Pruned ${pruned.deleted} stale JobOpening row(s) older than ${pruned.retentionDays}d (protected ${pruned.protectedCount} referenced row(s)).`
+    );
+  }
 }
 
 main().catch((err) => {

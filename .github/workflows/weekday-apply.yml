@@ -84,6 +84,8 @@ jobs:
           BRAVE_SEARCH_API_KEY: ${{ secrets.BRAVE_SEARCH_API_KEY }}
           OUTREACH_DAILY_CAP: ${{ inputs.daily_cap || '20' }}
           OUTREACH_FOLLOWUP_DAILY_CAP: "8"
+          OUTREACH_FUNDED_COLD_RESERVE: "5"
+          PROOF_OF_WORK_URL: "https://github.com/mehuldotdev/repo"
           OUTREACH_DRY_RUN: ${{ inputs.dry_run || 'false' }}
           FORCE_WEEKEND: ${{ inputs.force_weekend || 'false' }}
           FORCE_SEND_NOW: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}

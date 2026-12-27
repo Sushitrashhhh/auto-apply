@@ -1422,14 +1422,23 @@ def collect_linkedin_jobs(
     if query.strip():
         search_terms = [clean_text(t) for t in query.split(",") if clean_text(t)][:5]
     else:
-        search_terms = ["backend intern", "software intern", "ai intern", "software developer intern"]
+        search_terms = [
+            "backend intern",
+            "software intern",
+            "ai intern",
+            "software developer intern",
+            "full stack intern",
+            "frontend intern",
+            "python intern",
+            "data intern",
+        ]
     records_by_norm: Dict[str, StartupRecord] = {}
     seen_urls: set[str] = set()
     today_iso = datetime.now(timezone.utc).date().isoformat()
 
     for idx, term in enumerate(search_terms):
         if idx > 0:
-            time.sleep(3.0)
+            time.sleep(2.5)
         try:
             params = {
                 "keywords": term,
@@ -1572,7 +1581,12 @@ def collect_unstop_jobs(
         try:
             resp = client.get(
                 api_url,
-                params={"opportunity": "internships", "searchTerm": term, "per_page": 50},
+                params={
+                    "opportunity": "internships",
+                    "searchTerm": term,
+                    "per_page": 50,
+                    "oppstatus": "open",
+                },
                 timeout=12.0,
                 follow_redirects=True,
             )
@@ -1583,6 +1597,12 @@ def collect_unstop_jobs(
             stat["discovered"] += len(items)
 
             for it in items:
+                if it.get("regn_open") == 0:
+                    continue
+                job_detail = it.get("jobDetail") or {}
+                paid_flag = str(job_detail.get("paid_unpaid") or "").lower()
+                if paid_flag == "unpaid":
+                    continue
                 title = clean_text(it.get("title"))
                 org = it.get("organisation") or {}
                 company = clean_text(org.get("name"))
@@ -1592,12 +1612,27 @@ def collect_unstop_jobs(
                 if not title or not company or not job_url or job_url in seen_urls:
                     continue
 
-                locs = it.get("locations") or []
+                locs = list(it.get("locations") or []) + list(job_detail.get("locations") or [])
+                addr = it.get("address_with_country_logo") or {}
                 loc_text = " ".join(
-                    f"{l.get('city', '')} {l.get('state', '')}" for l in locs if isinstance(l, dict)
+                    [f"{l.get('city', '')} {l.get('state', '')}" for l in locs if isinstance(l, dict)]
+                    + [f"{addr.get('city', '')} {addr.get('state', '')}"]
                 )
                 city = detect_ncr_city(f"{loc_text} {title}")
-                if not city or (cities and city not in cities):
+                if not city:
+                    is_paid_remote = (
+                        str(job_detail.get("type") or "").lower() == "wfh"
+                        and paid_flag == "paid"
+                        and (
+                            bool(job_detail.get("not_disclosed"))
+                            or (job_detail.get("max_salary") or job_detail.get("min_salary") or 0) >= 3000
+                        )
+                    )
+                    if is_paid_remote:
+                        city = "Delhi" if (not cities or "Delhi" in cities) else cities[0]
+                    else:
+                        continue
+                if cities and city not in cities:
                     continue
 
                 seen_urls.add(job_url)
@@ -1609,12 +1644,7 @@ def collect_unstop_jobs(
                     parse_date_to_iso(it.get("updated_at") or it.get("start_date"))
                     or today_iso
                 )
-                lower_t = title.lower()
-                role_type = (
-                    "backend"
-                    if "backend" in lower_t
-                    else ("frontend" if "frontend" in lower_t else ("fullstack" if "full" in lower_t else "internship"))
-                )
+                role_type = _infer_tech_role_type(title)
                 job = JobRecord(
                     title=title,
                     roleType=role_type,
@@ -1892,15 +1922,23 @@ def collect_wellfound(
         "https://wellfound.com/role/l/software-engineer/new-delhi",
         "https://wellfound.com/role/l/software-engineer/new-delhi?page=2",
         "https://wellfound.com/role/l/software-engineer/gurgaon",
+        "https://wellfound.com/role/l/software-engineer/gurgaon?page=2",
         "https://wellfound.com/role/l/software-engineer/noida",
         "https://wellfound.com/role/l/full-stack-engineer/new-delhi",
         "https://wellfound.com/role/l/full-stack-engineer/gurgaon",
+        "https://wellfound.com/role/l/full-stack-engineer/noida",
         "https://wellfound.com/role/l/backend-engineer/new-delhi",
         "https://wellfound.com/role/l/backend-engineer/gurgaon",
+        "https://wellfound.com/role/l/backend-engineer/noida",
+        "https://wellfound.com/role/l/frontend-engineer/new-delhi",
+        "https://wellfound.com/role/l/frontend-engineer/gurgaon",
         "https://wellfound.com/role/l/artificial-intelligence-engineer/new-delhi",
         "https://wellfound.com/role/l/artificial-intelligence-engineer/gurgaon",
+        "https://wellfound.com/role/l/artificial-intelligence-engineer/noida",
+        "https://wellfound.com/role/l/machine-learning-engineer/new-delhi",
         "https://wellfound.com/role/l/machine-learning-engineer/gurgaon",
         "https://wellfound.com/role/l/data-scientist/new-delhi",
+        "https://wellfound.com/role/l/data-engineer/new-delhi",
         "https://wellfound.com/location/new-delhi",
         "https://wellfound.com/location/gurgaon",
         "https://wellfound.com/location/noida",
@@ -2336,13 +2374,19 @@ def collect_internshala(
         ("https://internshala.com/internships/software-development-internship-in-delhi,gurgaon,noida/", True),
         ("https://internshala.com/internships/computer-science-internship-in-delhi,gurgaon,noida/", True),
         ("https://internshala.com/internships/web-development-internship-in-delhi,gurgaon,noida/", True),
+        ("https://internshala.com/internships/react-js-development-internship-in-delhi,gurgaon,noida/", True),
         ("https://internshala.com/internships/artificial-intelligence-ai-internship-in-delhi,gurgaon,noida/", True),
+        ("https://internshala.com/internships/generative-ai-internship-in-delhi,gurgaon,noida/", True),
         ("https://internshala.com/internships/machine-learning-internship-in-delhi,gurgaon,noida/", True),
         ("https://internshala.com/internships/python-django-internship-in-delhi,gurgaon,noida/", True),
         ("https://internshala.com/internships/node-js-development-internship-in-delhi,gurgaon,noida/", True),
         ("https://internshala.com/internships/full-stack-development-internship-in-delhi,gurgaon,noida/", True),
         ("https://internshala.com/internships/backend-development-internship-in-delhi,gurgaon,noida/", True),
+        ("https://internshala.com/internships/flutter-development-internship-in-delhi,gurgaon,noida/", True),
+        ("https://internshala.com/internships/software-testing-internship-in-delhi,gurgaon,noida/", True),
+        ("https://internshala.com/internships/devops-internship-in-delhi,gurgaon,noida/", True),
         ("https://internshala.com/internships/data-science-internship-in-delhi,gurgaon,noida/", True),
+        ("https://internshala.com/internships/data-analytics-internship-in-delhi,gurgaon,noida/", True),
         ("https://internshala.com/fresher-jobs/software-development-jobs-in-delhi,gurgaon,noida/", False),
     ]
     stat: Dict[str, Any] = {
@@ -2389,6 +2433,10 @@ def collect_internshala(
                 if not raw_title or not company or not raw_href:
                     continue
                 if non_software_re.search(raw_title) or senior_re.search(raw_title):
+                    continue
+                stip_el = card.select_one(".stipend")
+                stip_text = clean_text(stip_el.get_text(" ", strip=True)).lower() if stip_el else ""
+                if "unpaid" in stip_text:
                     continue
 
                 title = raw_title
@@ -2510,7 +2558,7 @@ def collect_internshala(
         (norm, rec.careersUrl)
         for norm, rec in records_by_norm.items()
         if not rec.website and rec.careersUrl
-    ][:45]
+    ][:70]
     if detail_targets:
         with ThreadPoolExecutor(max_workers=8) as pool:
             found_sites = list(

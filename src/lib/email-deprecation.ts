@@ -5,7 +5,11 @@ import {
   registerDeprecatedEmails,
 } from "@/lib/email-filter";
 import { prisma } from "@/lib/prisma";
-import { isBigMncCompany, isEntryLevelOrInternSoftwareRole } from "@/lib/role-filter";
+import {
+  isAggregatorCompanyName,
+  isBigMncCompany,
+  isEntryLevelOrInternSoftwareRole,
+} from "@/lib/role-filter";
 
 export const DEPRECATED_EMAIL_TAG = "deprecated_blocked_email";
 
@@ -95,9 +99,11 @@ export async function sweepAndDeprecateInvalidQueued(): Promise<number> {
       isEmailDeprecated(app.targetEmail) ||
       !classifyViableOutreachEmail(app.targetEmail) ||
       !(await hasDeliverableMx(app.targetEmail));
+    const isFundedCold = app.matchReasons.includes("funded_cold_outreach");
     const roleOrCompanyBlocked =
       isBigMncCompany(app.companyName) ||
-      !isEntryLevelOrInternSoftwareRole(app.roleTitle, app.companyName);
+      isAggregatorCompanyName(app.companyName) ||
+      (!isFundedCold && !isEntryLevelOrInternSoftwareRole(app.roleTitle, app.companyName));
     if (!emailBlocked && !roleOrCompanyBlocked) continue;
 
     const reasons =

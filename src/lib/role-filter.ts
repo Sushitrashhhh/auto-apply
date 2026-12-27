@@ -17,6 +17,9 @@ export const OUTREACH_ELIGIBLE_ROLE_TYPES = [
 const AGGREGATOR_OR_FOREIGN_NOISE_RE =
   /\bhiring\s*\(\s*\d+\s*jobs?\b|^hiring\b.*\bjobs?\b|^paid\s+internships?$|développeur|^stage\s*-/i;
 
+const UNPAID_ROLE_RE =
+  /\b(unpaid|non\s*paid|no\s+stipend|without\s+stipend)\b/i;
+
 const INTERN_LEVEL_RE =
   /\b(intern|internship|interns|trainee|apprentice|apprenticeship|co\s*op|wintern)\b/i;
 
@@ -56,6 +59,7 @@ function isSoftwareRoleCore(
     .trim();
 
   if (STRICT_SENIOR_RE.test(normalized)) return false;
+  if (UNPAID_ROLE_RE.test(normalized)) return false;
   const hasInternToken = INTERN_LEVEL_RE.test(normalized);
   if (requireInternLevel && !hasInternToken) return false;
   if (!hasInternToken && EXPERIENCED_TITLE_RE.test(normalized)) return false;
@@ -93,6 +97,14 @@ export function isBigMncCompany(companyName?: string | null): boolean {
   const trimmed = companyName.trim();
   if (/^ust$/i.test(trimmed)) return true;
   return BIG_MNC_COMPANY_RE.test(trimmed);
+}
+
+const AGGREGATOR_COMPANY_RE =
+  /\b(hiring\s+drives?|placement\s+drives?|job\s+drives?|bootcamp|coaching\s+(?:center|centre|institute)|training\s+institute)\b/i;
+
+export function isAggregatorCompanyName(companyName?: string | null): boolean {
+  if (!companyName) return false;
+  return AGGREGATOR_COMPANY_RE.test(companyName.trim());
 }
 
 /**

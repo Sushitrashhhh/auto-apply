@@ -25,6 +25,7 @@ import { ensureDbConnected, prisma } from "../src/lib/prisma";
 import { getSearchApiUsage, hasSearchApiConfigured } from "../src/lib/search-api";
 import type { TailoredResumeData } from "../src/lib/resume-pdf";
 import {
+  isAggregatorCompanyName,
   isBigMncCompany,
   isEntryLevelOrInternSoftwareRole,
   isStrictSoftwareInternRole,
@@ -38,6 +39,50 @@ import {
 
 const DAILY_CAP = Math.min(Number(process.env.OUTREACH_DAILY_CAP ?? "20") || 20, 30);
 const FOLLOWUP_DAILY_CAP = Math.min(Number(process.env.OUTREACH_FOLLOWUP_DAILY_CAP ?? "8") || 8, 15);
+const FUNDED_COLD_RESERVE = Math.min(
+  Math.max(Number(process.env.OUTREACH_FUNDED_COLD_RESERVE ?? "5") || 0, 0),
+  10
+);
+const FUNDED_COLD_TAG = "funded_cold_outreach";
+const EARLY_FUNDED_STAGES = [
+  "Seed",
+  "Pre-Seed",
+  "Pre-seed",
+  "Pre-Series A",
+  "Maiden Round",
+  "EarlyTraction",
+  "Prototype",
+  "Series A",
+];
+const GENERIC_MAIL_DOMAINS = new Set([
+  "gmail.com",
+  "googlemail.com",
+  "yahoo.com",
+  "yahoo.co.in",
+  "outlook.com",
+  "hotmail.com",
+  "icloud.com",
+  "proton.me",
+  "protonmail.com",
+]);
+const FOUNDER_LOCALS = new Set([
+  "founders",
+  "founder",
+  "cofounder",
+  "cto",
+  "ceo",
+  "coo",
+]);
+const TEAM_LOCALS = new Set(["team", "hey", "hi", "hello"]);
+
+function getEmailPriorityRank(emailCategory: string, email: string): number {
+  if (emailCategory === "hiring_hr") return 1;
+  const local = (email.split("@", 1)[0] ?? "").trim().toLowerCase();
+  if (FOUNDER_LOCALS.has(local)) return 2;
+  if (TEAM_LOCALS.has(local)) return 3;
+  return 4;
+}
+
 const MIN_MATCH_SCORE = Number(process.env.OUTREACH_MIN_SCORE ?? "70") || 70;
 const MAX_JOB_AGE_HOURS = Number(process.env.OUTREACH_MAX_AGE_HOURS ?? "72") || 72;
 const BACKFILL_MAX_AGE_DAYS = Number(process.env.OUTREACH_BACKFILL_DAYS ?? "90") || 90;
@@ -106,6 +151,96 @@ async function syncGmailBounces(): Promise<number> {
   }
 }
 
+async function syncGmailReplies(): Promise<number> {
+  if (!process.env.GMAIL_USER?.trim() || !process.env.GMAIL_APP_PASSWORD?.trim()) {
+    return 0;
+  }
+  const scriptPath = path.resolve("collector", "sync_replies.py");
+  if (!fs.existsSync(scriptPath)) return 0;
+  const venvPy = path.resolve("collector", ".venv", "bin", "python");
+  const pyExe = fs.existsSync(venvPy) ? venvPy : "python3";
+  try {
+    const raw = execFileSync(pyExe, [scriptPath], {
+      encoding: "utf-8",
+      timeout: 60_000,
+      env: process.env,
+    }).trim();
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw) as {
+      replies?: Array<{ from?: string; subject?: string; date?: string }>;
+      error?: string;
+    };
+    if (parsed.error) {
+      console.warn(`Reply sync warning: ${parsed.error}`);
+      return 0;
+    }
+    const replies = Array.isArray(parsed.replies) ? parsed.replies : [];
+    if (replies.length === 0) return 0;
+
+    const sentApps = await prisma.outreachApplication.findMany({
+      where: { status: "sent" },
+      select: { id: true, companyName: true, targetEmail: true, coverSubject: true, sentAt: true },
+    });
+    const matchedIds = new Set<string>();
+
+    for (const r of replies) {
+      const fromEmail = String(r.from ?? "").trim().toLowerCase();
+      const fromDom = fromEmail.split("@", 2)[1] ?? "";
+      const subjLow = String(r.subject ?? "").toLowerCase();
+      const replyMs = r.date ? Date.parse(r.date) : NaN;
+      if (!fromEmail || !fromDom) continue;
+      if (/^(?:application\s+(?:sent|received|submitted)|auto(?:matic)?\s*reply|out\s+of\s+office)\b/i.test(subjLow)) {
+        continue;
+      }
+
+      for (const app of sentApps) {
+        if (matchedIds.has(app.id)) continue;
+        // Never treat an email received BEFORE our outreach send as a reply
+        if (app.sentAt && Number.isFinite(replyMs) && replyMs < app.sentAt.getTime()) {
+          continue;
+        }
+        const targetLow = app.targetEmail.trim().toLowerCase();
+        const targetDom = targetLow.split("@", 2)[1] ?? "";
+        const normCover = app.coverSubject.replace(/^re:\s*/i, "").trim().toLowerCase();
+        const exactMatch = fromEmail === targetLow;
+        const domainMatch =
+          !GENERIC_MAIL_DOMAINS.has(fromDom) &&
+          fromDom === targetDom &&
+          ((app.companyName.length >= 4 && subjLow.includes(app.companyName.toLowerCase())) ||
+            (normCover.length >= 12 && subjLow.includes(normCover.slice(0, 28))));
+        if (exactMatch || domainMatch) {
+          matchedIds.add(app.id);
+        }
+      }
+    }
+
+    if (matchedIds.size > 0) {
+      await prisma.outreachApplication.updateMany({
+        where: { id: { in: [...matchedIds] }, status: "sent" },
+        data: { status: "replied", followUpAt: null },
+      });
+      console.log(`Reply sync: marked ${matchedIds.size} application(s) as replied (cleared pending follow-ups).`);
+    }
+
+    const stats = await prisma.outreachApplication.groupBy({
+      by: ["emailCategory", "status"],
+      where: { status: { in: ["sent", "replied"] } },
+      _count: { _all: true },
+    });
+    const byCat: Record<string, { sent: number; replied: number }> = {};
+    for (const row of stats) {
+      byCat[row.emailCategory] ??= { sent: 0, replied: 0 };
+      if (row.status === "replied") byCat[row.emailCategory].replied += row._count._all;
+      byCat[row.emailCategory].sent += row._count._all;
+    }
+    console.log("Reply rate by emailCategory:", JSON.stringify(byCat));
+    return matchedIds.size;
+  } catch (err) {
+    console.warn("Reply sync skipped:", err instanceof Error ? err.message : err);
+    return 0;
+  }
+}
+
 async function main() {
   const ist = getIstClock();
   if (!ist.isWeekday && process.env.FORCE_WEEKEND !== "true") {
@@ -125,6 +260,7 @@ async function main() {
   const knownDeprecated = await loadDeprecatedEmails();
   console.log(`Loaded ${knownDeprecated.size} permanently deprecated email(s) into primary blocklist.`);
   await syncGmailBounces();
+  await syncGmailReplies();
   const swept = await sweepAndDeprecateInvalidQueued();
   if (swept > 0) {
     console.log(`Proactively deprecated/skipped ${swept} invalid queued row(s) before discovery.`);
@@ -189,6 +325,7 @@ async function main() {
   const isCandidateEligible = (op: (typeof openings)[number]) => {
     if (seenPicked.has(op.startupId)) return false;
     if (isBigMncCompany(op.startup.name)) return false;
+    if (isAggregatorCompanyName(op.startup.name)) return false;
     if (seenStartupType.has(`${op.startupId}::firm_application`)) {
       return false;
     }
@@ -402,6 +539,125 @@ async function main() {
     }
   }
   console.log(`Discovered & queued ${queuedNow} new viable matches.`);
+
+  // Tier 5: Freshly funded 2026 Seed-Series A cold-outreach buffer (fast January hiring)
+  const queuedFundedCount = await prisma.outreachApplication.count({
+    where: { status: "queued", matchReasons: { has: FUNDED_COLD_TAG } },
+  });
+  if (FUNDED_COLD_RESERVE > 0 && queuedFundedCount < FUNDED_COLD_RESERVE * 2) {
+    const fundedStartups = await prisma.startup.findMany({
+      where: {
+        website: { not: null },
+        fundingDate: { gte: new Date("2026-01-01") },
+        fundingStage: { in: EARLY_FUNDED_STAGES },
+        operatingStatus: { notIn: ["closed", "inactive", "defunct"] },
+        outreachApps: { none: {} },
+      },
+      orderBy: { fundingDate: "desc" },
+      take: 30,
+      select: {
+        id: true,
+        name: true,
+        website: true,
+        careersUrl: true,
+        industry: true,
+        description: true,
+        fundingStage: true,
+        fundingAmount: true,
+        fundingDate: true,
+        lastEnrichStatus: true,
+        lastEnrichedAt: true,
+      },
+    });
+    const fundedCandidates = fundedStartups.filter(
+      (s) =>
+        !isBigMncCompany(s.name) &&
+        !isAggregatorCompanyName(s.name) &&
+        !seenStartupType.has(`${s.id}::firm_application`) &&
+        !isRecentlyScannedWithoutEmail(s.lastEnrichStatus, s.lastEnrichedAt)
+    );
+    let fundedQueued = 0;
+    const fundedGoal = FUNDED_COLD_RESERVE * 2 - queuedFundedCount;
+    for (let i = 0; i < fundedCandidates.length && fundedQueued < fundedGoal; i += 4) {
+      const batch = fundedCandidates.slice(i, i + 4);
+      const scanned = await Promise.all(
+        batch.map(async (s) => ({
+          s,
+          targets: await discoverDeepOutreachTargets(s.website, s.careersUrl, s.name),
+        }))
+      );
+      for (const { s, targets } of scanned) {
+        if (fundedQueued >= fundedGoal) break;
+        const pickedTarget = targets.firmTarget;
+        if (!pickedTarget) {
+          if (shouldMarkScanMiss()) {
+            await markStartupScanMiss(s.id, "outreach_no_email");
+          }
+          continue;
+        }
+        const verified = classifyViableOutreachEmail(pickedTarget.classified.email);
+        if (!verified || seenEmails.has(verified.email)) continue;
+
+        const tailored = await scoreAndTailorJob(
+          profile,
+          {
+            startupId: s.id,
+            companyName: s.name,
+            website: s.website,
+            industry: s.industry,
+            description: s.description,
+            jobOpeningId: null,
+            roleTitle: "Software / AI Engineering Intern (Cold Outreach)",
+            roleType: "internship",
+            jobUrl: s.careersUrl ?? s.website,
+            fundedColdOutreach: {
+              fundingStage: s.fundingStage,
+              fundingAmount: s.fundingAmount,
+              fundingDate: s.fundingDate?.toISOString().slice(0, 10) ?? null,
+            },
+          },
+          null
+        );
+        const reasons = tailored.matchReasons.includes(FUNDED_COLD_TAG)
+          ? tailored.matchReasons
+          : [...tailored.matchReasons, FUNDED_COLD_TAG];
+        seenEmails.add(verified.email);
+        seenStartupType.add(`${s.id}::firm_application`);
+        await prisma.outreachApplication.upsert({
+          where: {
+            startupId_roleTitle_outreachType: {
+              startupId: s.id,
+              roleTitle: "Software / AI Engineering Intern (Cold Outreach)",
+              outreachType: "firm_application",
+            },
+          },
+          create: {
+            startupId: s.id,
+            jobOpeningId: null,
+            companyName: s.name,
+            roleTitle: "Software / AI Engineering Intern (Cold Outreach)",
+            jobUrl: s.careersUrl ?? s.website,
+            targetEmail: verified.email,
+            outreachType: "firm_application",
+            emailCategory: verified.category,
+            emailSourceUrl: pickedTarget.sourceUrl,
+            matchScore: Math.max(tailored.matchScore, MIN_MATCH_SCORE),
+            matchReasons: reasons,
+            tailoredResumeJson: tailored.tailoredResume as unknown as Prisma.InputJsonValue,
+            coverSubject: tailored.coverSubject,
+            coverBody: tailored.coverBody,
+            status: "queued",
+          },
+          update: {},
+        });
+        fundedQueued += 1;
+      }
+    }
+    if (fundedQueued > 0) {
+      console.log(`Seed-Series A cold-outreach tier queued ${fundedQueued} funded startup(s).`);
+    }
+  }
+
   if (hasSearchApiConfigured()) {
     const usage = getSearchApiUsage();
     console.log(`Search API queries used this run: ${usage.used}/${usage.limit}`);
@@ -476,20 +732,47 @@ async function main() {
 
   let sentCount = 0;
   if (remaining > 0) {
-    const readyToSend = await prisma.outreachApplication.findMany({
+    const rawReady = await prisma.outreachApplication.findMany({
       where: {
         status: "queued",
         matchScore: { gte: MIN_MATCH_SCORE },
       },
       orderBy: [{ matchScore: "desc" }, { createdAt: "asc" }],
-      take: Math.max(remaining * 4, 60),
+      take: Math.max(remaining * 6, 150),
     });
+
+    // Prioritize hiring_hr -> founders/cto/ceo -> team/hello -> generic contact, then matchScore DESC
+    const rankCompare = (a: (typeof rawReady)[number], b: (typeof rawReady)[number]) =>
+      getEmailPriorityRank(a.emailCategory, a.targetEmail) -
+        getEmailPriorityRank(b.emailCategory, b.targetEmail) ||
+      b.matchScore - a.matchScore ||
+      a.createdAt.getTime() - b.createdAt.getTime();
+
+    const fundedSentToday = await prisma.outreachApplication.count({
+      where: {
+        status: { in: ["sent", "replied"] },
+        sentAt: { gte: ist.startOfDayUtc },
+        matchReasons: { has: FUNDED_COLD_TAG },
+      },
+    });
+    const fundedReserveLeft = Math.max(0, Math.min(FUNDED_COLD_RESERVE - fundedSentToday, remaining));
+    const fundedPool = rawReady
+      .filter((a) => a.matchReasons.includes(FUNDED_COLD_TAG))
+      .sort(rankCompare);
+    const activePool = rawReady
+      .filter((a) => !a.matchReasons.includes(FUNDED_COLD_TAG))
+      .sort(rankCompare);
+    const reservedFunded = fundedPool.slice(0, fundedReserveLeft);
+    const overflowFunded = fundedPool.slice(fundedReserveLeft);
+    const readyToSend = [...reservedFunded, ...activePool, ...overflowFunded];
 
     for (const app of readyToSend) {
       if (remaining <= 0) break;
+      const isFundedCold = app.matchReasons.includes(FUNDED_COLD_TAG);
       if (
         isBigMncCompany(app.companyName) ||
-        !isEntryLevelOrInternSoftwareRole(app.roleTitle, app.companyName) ||
+        isAggregatorCompanyName(app.companyName) ||
+        (!isFundedCold && !isEntryLevelOrInternSoftwareRole(app.roleTitle, app.companyName)) ||
         !classifyViableOutreachEmail(app.targetEmail) ||
         !(await hasDeliverableMx(app.targetEmail))
       ) {
@@ -501,7 +784,10 @@ async function main() {
       }
 
       if (DRY_RUN) {
-        console.log(`[DRY RUN] Would send to ${app.targetEmail} (${app.emailCategory}) | ${app.companyName} - ${app.roleTitle} (${app.matchScore}%)`);
+        console.log(
+          `[DRY RUN] Would send [p${getEmailPriorityRank(app.emailCategory, app.targetEmail)}${isFundedCold ? ",funded" : ""}] to ${app.targetEmail} (${app.emailCategory}) | ${app.companyName} - ${app.roleTitle} (${app.matchScore}%)`
+        );
+        remaining -= 1;
         continue;
       }
 
@@ -562,6 +848,7 @@ async function main() {
     for (const app of dueFollowUps) {
       if (followUpRemaining <= 0 || dryRunFollowUps >= followUpRemaining) break;
       if (isBigMncCompany(app.companyName)) continue;
+      if (isAggregatorCompanyName(app.companyName)) continue;
       if (!isEntryLevelOrInternSoftwareRole(app.roleTitle, app.companyName)) continue;
       if (!classifyViableOutreachEmail(app.targetEmail)) continue;
       if (!(await hasDeliverableMx(app.targetEmail))) continue;
