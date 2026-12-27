@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { loadDeprecatedEmails } from "@/lib/email-deprecation";
 import { prisma } from "@/lib/prisma";
 import {
   renderTailoredResumePdf,
@@ -6,7 +7,7 @@ import {
 } from "@/lib/gmail-sender";
 import type { TailoredResumeData } from "@/lib/resume-pdf";
 
-const DAILY_SAFE_CAP = 25;
+const DAILY_SAFE_CAP = Math.min(Number(process.env.OUTREACH_DAILY_CAP ?? "20") || 20, 30);
 
 export async function POST(request: NextRequest) {
   try {
@@ -38,6 +39,8 @@ export async function POST(request: NextRequest) {
     if (!app || !profile) {
       return Response.json({ error: "Application or MasterProfile not found" }, { status: 404 });
     }
+
+    await loadDeprecatedEmails();
 
     const tailored = app.tailoredResumeJson as unknown as TailoredResumeData;
     const { pdfBuffer } = await renderTailoredResumePdf(profile, tailored);
