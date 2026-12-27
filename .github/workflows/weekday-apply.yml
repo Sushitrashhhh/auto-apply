@@ -21,6 +21,10 @@ on:
         description: "Set true to test matching without sending emails"
         required: false
         default: "false"
+      force_weekend:
+        description: "Set true to allow running on Sat/Sun (e.g. dry-run queue refill)"
+        required: false
+        default: "false"
 
 concurrency:
   group: weekday-outreach
@@ -81,5 +85,6 @@ jobs:
           OUTREACH_DAILY_CAP: ${{ inputs.daily_cap || '20' }}
           OUTREACH_FOLLOWUP_DAILY_CAP: "8"
           OUTREACH_DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          FORCE_WEEKEND: ${{ inputs.force_weekend || 'false' }}
           FORCE_SEND_NOW: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
         run: npx --yes tsx scripts/auto-apply-weekday.ts

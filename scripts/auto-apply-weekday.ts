@@ -4,6 +4,7 @@ import path from "node:path";
 import { Prisma } from "@prisma/client";
 import {
   deprecateBlockedEmails,
+  DEPRECATED_EMAIL_TAG,
   loadDeprecatedEmails,
   sweepAndDeprecateInvalidQueued,
 } from "../src/lib/email-deprecation";
@@ -39,8 +40,17 @@ const DAILY_CAP = Math.min(Number(process.env.OUTREACH_DAILY_CAP ?? "20") || 20,
 const FOLLOWUP_DAILY_CAP = Math.min(Number(process.env.OUTREACH_FOLLOWUP_DAILY_CAP ?? "8") || 8, 15);
 const MIN_MATCH_SCORE = Number(process.env.OUTREACH_MIN_SCORE ?? "70") || 70;
 const MAX_JOB_AGE_HOURS = Number(process.env.OUTREACH_MAX_AGE_HOURS ?? "72") || 72;
-const BACKFILL_MAX_AGE_DAYS = Number(process.env.OUTREACH_BACKFILL_DAYS ?? "30") || 30;
+const BACKFILL_MAX_AGE_DAYS = Number(process.env.OUTREACH_BACKFILL_DAYS ?? "90") || 90;
 const DRY_RUN = process.env.OUTREACH_DRY_RUN === "true";
+const SCAN_TARGET = 120;
+const MISSING_SITE_RESOLVE_CAP = 80;
+const QUEUE_BUFFER_CAP = 50;
+
+function shouldMarkScanMiss(): boolean {
+  if (!hasSearchApiConfigured()) return true;
+  const usage = getSearchApiUsage();
+  return usage.used < usage.limit;
+}
 
 const IST_OFFSET_MS = 330 * 60 * 1000;
 
@@ -235,11 +245,11 @@ async function main() {
 
   // Separate known-website startups (always scan first) and resolve missing websites in parallel batches of 6
   const withSite = rawCandidates.filter((op) => Boolean(op.startup.website));
-  const missingSite = rawCandidates.filter((op) => !op.startup.website).slice(0, 60);
-  const toScan: typeof rawCandidates = withSite.slice(0, 80);
+  const missingSite = rawCandidates.filter((op) => !op.startup.website).slice(0, MISSING_SITE_RESOLVE_CAP);
+  const toScan: typeof rawCandidates = withSite.slice(0, SCAN_TARGET);
 
   let resolveAttempts = 0;
-  for (let i = 0; i < missingSite.length && toScan.length < 80; i += 6) {
+  for (let i = 0; i < missingSite.length && toScan.length < SCAN_TARGET; i += 6) {
     const batch = missingSite.slice(i, i + 6);
     resolveAttempts += batch.length;
     const resolved = await Promise.all(
@@ -251,9 +261,11 @@ async function main() {
     for (const { op, site } of resolved) {
       if (site) {
         op.startup.website = site;
-        if (toScan.length < 80) toScan.push(op);
+        if (toScan.length < SCAN_TARGET) toScan.push(op);
       } else {
-        await markStartupScanMiss(op.startup.id, "outreach_no_website");
+        if (shouldMarkScanMiss()) {
+          await markStartupScanMiss(op.startup.id, "outreach_no_website");
+        }
         if (isFreshOpening(op)) {
           manualApplyList.push({
             companyName: op.startup.name,
@@ -268,7 +280,7 @@ async function main() {
   }
   console.log(`Deep-scanning ${toScan.length} candidate startups (resolved ${resolveAttempts} missing-website lookups)...`);
 
-  for (let i = 0; i < toScan.length && queuedNow < 40; i += 4) {
+  for (let i = 0; i < toScan.length && queuedNow < QUEUE_BUFFER_CAP; i += 4) {
     const batch = toScan.slice(i, i + 4);
     const scannedBatch = await Promise.all(
       batch.map(async (op) => ({
@@ -281,7 +293,7 @@ async function main() {
       }))
     );
     for (const { op, targets } of scannedBatch) {
-      if (queuedNow >= 40) continue;
+      if (queuedNow >= QUEUE_BUFFER_CAP) continue;
       const pairList = [
         targets.firmTarget
           ? { type: "firm_application" as const, target: targets.firmTarget }
@@ -294,7 +306,9 @@ async function main() {
           Boolean(x)
       );
       if (pairList.length === 0) {
-        await markStartupScanMiss(op.startup.id, "outreach_no_email");
+        if (shouldMarkScanMiss()) {
+          await markStartupScanMiss(op.startup.id, "outreach_no_email");
+        }
         if (isFreshOpening(op)) {
           manualApplyList.push({
             companyName: op.startup.name,
@@ -417,6 +431,7 @@ async function main() {
       sentAt: { lt: ist.startOfDayUtc },
       followUpAt: null,
       updatedAt: { gte: ist.startOfDayUtc },
+      NOT: { matchReasons: { has: DEPRECATED_EMAIL_TAG } },
     },
   });
   let followUpRemaining = Math.max(0, FOLLOWUP_DAILY_CAP - followUpsSentToday);
@@ -523,6 +538,7 @@ async function main() {
     let dryRunFollowUps = 0;
     for (const app of dueFollowUps) {
       if (followUpRemaining <= 0 || dryRunFollowUps >= followUpRemaining) break;
+      if (isBigMncCompany(app.companyName)) continue;
       if (!isEntryLevelOrInternSoftwareRole(app.roleTitle, app.companyName)) continue;
       if (!classifyViableOutreachEmail(app.targetEmail)) continue;
       if (!(await hasDeliverableMx(app.targetEmail))) continue;
