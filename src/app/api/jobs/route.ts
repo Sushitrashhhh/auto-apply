@@ -6,7 +6,6 @@ import { executeScoutRun } from "@/lib/scout-runner";
 export const LIVE_JOB_SOURCES = [
   "linkedin_jobs",
   "devsunite",
-  "useastra",
   "unstop_jobs",
   "gullyhire",
   "wellfound",
@@ -38,6 +37,15 @@ export async function GET(request: NextRequest) {
 
   const where: Prisma.JobOpeningWhereInput = {
     classification: "verified_active",
+    AND: [
+      { NOT: { sourceUrl: { contains: "useastra", mode: "insensitive" } } },
+      {
+        OR: [
+          { url: null },
+          { NOT: { url: { contains: "useastra", mode: "insensitive" } } },
+        ],
+      },
+    ],
   };
 
   if (locations.length > 0) {
