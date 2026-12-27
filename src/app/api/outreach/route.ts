@@ -1,12 +1,14 @@
 import type { NextRequest } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { loadDeprecatedEmails } from "@/lib/email-deprecation";
 import { classifyViableOutreachEmail } from "@/lib/email-filter";
 import {
   discoverDeepOutreachTargets,
   scoreAndTailorJob,
 } from "@/lib/outreach-engine";
 import {
+  isBigMncCompany,
   isStrictSoftwareInternRole,
   OUTREACH_ELIGIBLE_ROLE_TYPES,
 } from "@/lib/role-filter";
@@ -16,7 +18,7 @@ import {
   resolveAndSaveStartupWebsite,
 } from "@/lib/website-resolver";
 
-const DAILY_SAFE_CAP = 25;
+const DAILY_SAFE_CAP = Math.min(Number(process.env.OUTREACH_DAILY_CAP ?? "20") || 20, 30);
 
 async function getSentTodayCount(): Promise<number> {
   const startOfDay = new Date();
@@ -95,6 +97,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    await loadDeprecatedEmails();
+
     const limit = Math.min(Math.max(Number(body.limit ?? 15) || 15, 1), 30);
     const cityFilter = (body.city ?? "").trim();
 
@@ -114,6 +118,7 @@ export async function POST(request: NextRequest) {
             name: true,
             location: true,
             website: true,
+            careersUrl: true,
             industry: true,
             description: true,
             lastEnrichStatus: true,
@@ -140,6 +145,7 @@ export async function POST(request: NextRequest) {
     let resolveAttempts = 0;
     for (const op of openings) {
       if (!isStrictSoftwareInternRole(op.title, op.startup.name)) continue;
+      if (isBigMncCompany(op.startup.name)) continue;
       if (pickedStartups.has(op.startupId)) continue;
       if (seenStartupType.has(`${op.startupId}::firm_application`) && seenStartupType.has(`${op.startupId}::employee_referral`)) {
         continue;
@@ -183,7 +189,11 @@ export async function POST(request: NextRequest) {
       const discovered = await Promise.all(
         batch.map(async (op) => ({
           op,
-          targets: await discoverDeepOutreachTargets(op.startup.website),
+          targets: await discoverDeepOutreachTargets(
+            op.startup.website,
+            op.startup.careersUrl,
+            op.startup.name
+          ),
         }))
       );
 
