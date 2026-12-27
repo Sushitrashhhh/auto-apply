@@ -43,6 +43,7 @@ const MAX_JOB_AGE_HOURS = Number(process.env.OUTREACH_MAX_AGE_HOURS ?? "72") || 
 const BACKFILL_MAX_AGE_DAYS = Number(process.env.OUTREACH_BACKFILL_DAYS ?? "90") || 90;
 const DRY_RUN = process.env.OUTREACH_DRY_RUN === "true";
 const SCAN_TARGET = 120;
+const FRESH_MISSING_SITE_CAP = 40;
 const MISSING_SITE_RESOLVE_CAP = 80;
 const QUEUE_BUFFER_CAP = 50;
 
@@ -243,42 +244,64 @@ async function main() {
     reason: string;
   }> = [];
 
-  // Separate known-website startups (always scan first) and resolve missing websites in parallel batches of 6
-  const withSite = rawCandidates.filter((op) => Boolean(op.startup.website));
-  const missingSite = rawCandidates.filter((op) => !op.startup.website).slice(0, MISSING_SITE_RESOLVE_CAP);
-  const toScan: typeof rawCandidates = withSite.slice(0, SCAN_TARGET);
+  // Fresh-first ordering: ALWAYS resolve fresh (<=72h) missing-website postings before filling remaining slots with backfill
+  const freshWithSite = rawCandidates.filter((op) => isFreshOpening(op) && Boolean(op.startup.website));
+  const freshMissingSite = rawCandidates
+    .filter((op) => isFreshOpening(op) && !op.startup.website)
+    .slice(0, FRESH_MISSING_SITE_CAP);
+  const backfillWithSiteList = rawCandidates.filter((op) => !isFreshOpening(op) && Boolean(op.startup.website));
+  const backfillMissingSite = rawCandidates.filter((op) => !isFreshOpening(op) && !op.startup.website);
 
+  const toScan: typeof rawCandidates = freshWithSite.slice(0, SCAN_TARGET);
   let resolveAttempts = 0;
-  for (let i = 0; i < missingSite.length && toScan.length < SCAN_TARGET; i += 6) {
-    const batch = missingSite.slice(i, i + 6);
-    resolveAttempts += batch.length;
-    const resolved = await Promise.all(
-      batch.map(async (op) => ({
-        op,
-        site: await resolveAndSaveStartupWebsite(op.startup.id, op.startup.name, op.startup.location),
-      }))
-    );
-    for (const { op, site } of resolved) {
-      if (site) {
-        op.startup.website = site;
-        if (toScan.length < SCAN_TARGET) toScan.push(op);
-      } else {
-        if (shouldMarkScanMiss()) {
-          await markStartupScanMiss(op.startup.id, "outreach_no_website");
-        }
-        if (isFreshOpening(op)) {
-          manualApplyList.push({
-            companyName: op.startup.name,
-            roleTitle: op.title,
-            applyUrl: op.url ?? op.startup.careersUrl ?? "",
-            careersUrl: op.startup.careersUrl ?? "",
-            reason: "no_website",
-          });
+
+  const resolveMissingSiteList = async (list: typeof rawCandidates, attemptBudget: number) => {
+    const capped = list.slice(0, Math.max(0, attemptBudget));
+    for (let i = 0; i < capped.length && toScan.length < SCAN_TARGET; i += 6) {
+      const batch = capped.slice(i, i + 6);
+      resolveAttempts += batch.length;
+      const resolved = await Promise.all(
+        batch.map(async (op) => ({
+          op,
+          site: await resolveAndSaveStartupWebsite(op.startup.id, op.startup.name, op.startup.location),
+        }))
+      );
+      for (const { op, site } of resolved) {
+        if (site) {
+          op.startup.website = site;
+          if (toScan.length < SCAN_TARGET) toScan.push(op);
+        } else {
+          if (shouldMarkScanMiss()) {
+            await markStartupScanMiss(op.startup.id, "outreach_no_website");
+          }
+          if (isFreshOpening(op)) {
+            manualApplyList.push({
+              companyName: op.startup.name,
+              roleTitle: op.title,
+              applyUrl: op.url ?? op.startup.careersUrl ?? "",
+              careersUrl: op.startup.careersUrl ?? "",
+              reason: "no_website",
+            });
+          }
         }
       }
     }
+  };
+
+  await resolveMissingSiteList(freshMissingSite, FRESH_MISSING_SITE_CAP);
+
+  for (const op of backfillWithSiteList) {
+    if (toScan.length >= SCAN_TARGET) break;
+    toScan.push(op);
   }
-  console.log(`Deep-scanning ${toScan.length} candidate startups (resolved ${resolveAttempts} missing-website lookups)...`);
+
+  if (toScan.length < SCAN_TARGET && resolveAttempts < MISSING_SITE_RESOLVE_CAP) {
+    await resolveMissingSiteList(backfillMissingSite, MISSING_SITE_RESOLVE_CAP - resolveAttempts);
+  }
+
+  console.log(
+    `Deep-scanning ${toScan.length} candidate startups (fresh with site: ${Math.min(freshWithSite.length, SCAN_TARGET)}, missing-website lookups: ${resolveAttempts})...`
+  );
 
   for (let i = 0; i < toScan.length && queuedNow < QUEUE_BUFFER_CAP; i += 4) {
     const batch = toScan.slice(i, i + 4);
