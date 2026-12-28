@@ -44,6 +44,12 @@ jobs:
           npm ci
           npx prisma generate
 
+      - name: Load CI secrets (individual secrets or AUTO_APPLY_ENV)
+        env:
+          SECRET_AUTO_APPLY_ENV: ${{ secrets.AUTO_APPLY_ENV }}
+          SECRET_DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npx --yes tsx scripts/load-ci-env.ts
+
       - name: Install lightweight Python deps
         run: |
           python3 -m venv collector/.venv
@@ -51,7 +57,6 @@ jobs:
 
       - name: Sync live NCR job listings
         env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           SCOUT_CITIES: ${{ inputs.cities }}
           SCOUT_QUERY: ${{ inputs.query }}
           SCOUT_SINCE_DATE: "2026-06-01"

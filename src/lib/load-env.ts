@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-function parseEnvLine(line: string): [string, string] | null {
+export function parseEnvLine(line: string): [string, string] | null {
   const trimmed = line.trim();
   if (!trimmed || trimmed.startsWith("#")) return null;
 
