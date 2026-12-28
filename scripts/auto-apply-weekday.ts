@@ -737,7 +737,9 @@ async function main() {
         `${idx + 1}. ${m.companyName} — ${m.roleTitle} (${m.reason})\n   Apply: ${m.applyUrl || "N/A"}${m.careersUrl && m.careersUrl !== m.applyUrl ? `\n   Careers/Site: ${m.careersUrl}` : ""}`
     );
     console.log(lines.join("\n"));
-    if (!DRY_RUN) {
+    // Disabled by default because sending 15-30 external job links via Gmail SMTP
+    // trips/extends Google's outbound spam filter (69585). The list is already in stdout logs.
+    if (process.env.OUTREACH_SEND_SELF_DIGEST === "true" && !DRY_RUN && !senderCooldownActive) {
       try {
         await sendSelfDigestEmail({
           subject: `[NCR Scout] Top ${prioritizedManual.length} Portal/Careers-Page Jobs to Apply Manually`,
