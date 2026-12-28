@@ -664,20 +664,28 @@ async function callLlmTailor(
   try {
     let rawJsonText = "";
     if (geminiKey) {
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(geminiKey)}`,
-        {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(geminiKey)}`;
+      const payload = JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
+        generationConfig: { responseMimeType: "application/json", temperature: 0.25 },
+      });
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const resp = await fetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
-            generationConfig: { responseMimeType: "application/json", temperature: 0.25 },
-          }),
+          body: payload,
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          rawJsonText = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+          break;
         }
-      );
-      if (resp.ok) {
-        const data = await resp.json();
-        rawJsonText = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+        const retryable = resp.status === 429 || resp.status >= 500;
+        console.warn(
+          `Gemini tailor attempt ${attempt}/2 failed (${resp.status}) for ${job.companyName} - ${job.roleTitle}`
+        );
+        if (!retryable || attempt === 2) break;
+        await new Promise((r) => setTimeout(r, 2500 * attempt));
       }
     } else if (openaiKey) {
       const resp = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -703,7 +711,11 @@ async function callLlmTailor(
     }
 
     if (!rawJsonText) return null;
-    const parsed = JSON.parse(rawJsonText) as TailoredOutput;
+    const cleanedJson = rawJsonText
+      .replace(/^\s*```(?:json)?\s*/i, "")
+      .replace(/\s*```\s*$/i, "")
+      .trim();
+    const parsed = JSON.parse(cleanedJson) as TailoredOutput;
     if (!parsed?.tailoredResume || !parsed.coverBody) return null;
 
     const allowedSkills = new Map(profile.skills.map((s) => [s.toLowerCase(), s]));

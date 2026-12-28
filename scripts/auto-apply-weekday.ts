@@ -39,12 +39,27 @@ import {
   resolveAndSaveStartupWebsite,
 } from "../src/lib/website-resolver";
 
-const DAILY_CAP = Math.min(Number(process.env.OUTREACH_DAILY_CAP ?? "20") || 20, 30);
+const DAILY_CAP = Math.min(Number(process.env.OUTREACH_DAILY_CAP ?? "15") || 15, 30);
+const PER_RUN_CAP = Math.min(Math.max(Number(process.env.OUTREACH_PER_RUN_CAP ?? "5") || 5, 1), 15);
 const FOLLOWUP_DAILY_CAP = Math.min(Number(process.env.OUTREACH_FOLLOWUP_DAILY_CAP ?? "8") || 8, 15);
+const FOLLOWUP_PER_RUN_CAP = Math.min(
+  Math.max(Number(process.env.OUTREACH_FOLLOWUP_PER_RUN_CAP ?? "4") || 4, 1),
+  10
+);
+const SEND_DELAY_MIN_SEC = Math.max(Number(process.env.OUTREACH_SEND_DELAY_MIN_SEC ?? "60") || 60, 15);
+const SEND_DELAY_MAX_SEC = Math.max(
+  Number(process.env.OUTREACH_SEND_DELAY_MAX_SEC ?? "120") || 120,
+  SEND_DELAY_MIN_SEC
+);
 const FUNDED_COLD_RESERVE = Math.min(
   Math.max(Number(process.env.OUTREACH_FUNDED_COLD_RESERVE ?? "5") || 0, 0),
   10
 );
+
+function nextSendDelayMs(): number {
+  const span = Math.max(0, SEND_DELAY_MAX_SEC - SEND_DELAY_MIN_SEC);
+  return Math.round((SEND_DELAY_MIN_SEC + Math.random() * span) * 1000);
+}
 const FUNDED_COLD_TAG = "funded_cold_outreach";
 const EARLY_FUNDED_STAGES = [
   "Seed",
@@ -115,12 +130,18 @@ function getIstClock(): { isWeekday: boolean; hour: number; startOfDayUtc: Date 
   };
 }
 
-async function syncGmailBounces(): Promise<number> {
+async function syncGmailBounces(): Promise<{
+  handled: number;
+  recentSenderBlock: boolean;
+  latestSenderBlockAt: string | null;
+}> {
   if (!process.env.GMAIL_USER?.trim() || !process.env.GMAIL_APP_PASSWORD?.trim()) {
-    return 0;
+    return { handled: 0, recentSenderBlock: false, latestSenderBlockAt: null };
   }
   const scriptPath = path.resolve("collector", "sync_bounces.py");
-  if (!fs.existsSync(scriptPath)) return 0;
+  if (!fs.existsSync(scriptPath)) {
+    return { handled: 0, recentSenderBlock: false, latestSenderBlockAt: null };
+  }
   const pyExe = resolvePythonExecutable();
   try {
     const raw = execFileSync(pyExe, [scriptPath], {
@@ -128,27 +149,56 @@ async function syncGmailBounces(): Promise<number> {
       timeout: 60_000,
       env: process.env,
     }).trim();
-    if (!raw) return 0;
-    const parsed = JSON.parse(raw) as { bounced?: string[]; error?: string };
+    if (!raw) return { handled: 0, recentSenderBlock: false, latestSenderBlockAt: null };
+    const parsed = JSON.parse(raw) as {
+      bounced?: string[];
+      sender_blocked?: string[];
+      recent_sender_block?: boolean;
+      latest_sender_block_at?: string | null;
+      error?: string;
+    };
     if (parsed.error) {
       console.warn(`Bounce sync warning: ${parsed.error}`);
-      return 0;
+      return { handled: 0, recentSenderBlock: false, latestSenderBlockAt: null };
     }
     const bounced = Array.isArray(parsed.bounced)
       ? parsed.bounced.map((e) => String(e).toLowerCase().trim()).filter(Boolean)
       : [];
-    if (bounced.length === 0) return 0;
+    const senderBlocked = Array.isArray(parsed.sender_blocked)
+      ? parsed.sender_blocked.map((e) => String(e).toLowerCase().trim()).filter(Boolean)
+      : [];
 
-    const res = await deprecateBlockedEmails(bounced);
-    if (res.deprecated > 0 || res.clearedFollowUps > 0 || res.skippedQueued > 0) {
-      console.log(
-        `Bounce sync: detected ${bounced.length} bounced address(es) -> deprecated ${res.deprecated}, cleared ${res.clearedFollowUps} follow-up(s), skipped ${res.skippedQueued} queued row(s).`
-      );
+    let handled = 0;
+    if (bounced.length > 0) {
+      const res = await deprecateBlockedEmails(bounced);
+      if (res.deprecated > 0 || res.clearedFollowUps > 0 || res.skippedQueued > 0) {
+        console.log(
+          `Bounce sync: detected ${bounced.length} bounced address(es) -> deprecated ${res.deprecated}, cleared ${res.clearedFollowUps} follow-up(s), skipped ${res.skippedQueued} queued row(s).`
+        );
+      }
+      handled += res.deprecated + res.clearedFollowUps + res.skippedQueued;
     }
-    return res.deprecated + res.clearedFollowUps + res.skippedQueued;
+
+    if (senderBlocked.length > 0) {
+      // Clear pending follow-ups without permanently blacklisting valid startup addresses
+      const cleared = await prisma.outreachApplication.updateMany({
+        where: { targetEmail: { in: senderBlocked }, followUpAt: { not: null } },
+        data: { followUpAt: null },
+      });
+      console.warn(
+        `Bounce sync: detected ${senderBlocked.length} sender/relay-blocked address(es) (NOT permanently deprecated); cleared ${cleared.count} pending follow-up(s): ${senderBlocked.join(", ")}`
+      );
+      handled += cleared.count;
+    }
+
+    return {
+      handled,
+      recentSenderBlock: Boolean(parsed.recent_sender_block),
+      latestSenderBlockAt: parsed.latest_sender_block_at ?? null,
+    };
   } catch (err) {
     console.warn("Bounce sync skipped:", err instanceof Error ? err.message : err);
-    return 0;
+    return { handled: 0, recentSenderBlock: false, latestSenderBlockAt: null };
   }
 }
 
@@ -259,8 +309,15 @@ async function main() {
   await ensureDbConnected();
   const knownDeprecated = await loadDeprecatedEmails();
   console.log(`Loaded ${knownDeprecated.size} permanently deprecated email(s) into primary blocklist.`);
-  await syncGmailBounces();
+  const bounceState = await syncGmailBounces();
   await syncGmailReplies();
+  const senderCooldownActive =
+    bounceState.recentSenderBlock && process.env.FORCE_IGNORE_BLOCK_COOLDOWN !== "true";
+  if (senderCooldownActive) {
+    console.warn(
+      `Gmail outbound spam/burst block (answer/69585) detected at ${bounceState.latestSenderBlockAt ?? "recently"}. Pausing sends for cooldown (still syncing replies & queueing fresh jobs).`
+    );
+  }
   const swept = await sweepAndDeprecateInvalidQueued();
   if (swept > 0) {
     console.log(`Proactively deprecated/skipped ${swept} invalid queued row(s) before discovery.`);
@@ -714,8 +771,10 @@ async function main() {
     },
   });
   let followUpRemaining = Math.max(0, FOLLOWUP_DAILY_CAP - followUpsSentToday);
+  let runRemaining = Math.min(remaining, PER_RUN_CAP);
+  let followUpRunRemaining = Math.min(followUpRemaining, FOLLOWUP_PER_RUN_CAP);
   console.log(
-    `Sent today: ${sentToday}/${DAILY_CAP} new (remaining: ${remaining}) | ${followUpsSentToday}/${FOLLOWUP_DAILY_CAP} follow-ups (remaining: ${followUpRemaining})`
+    `Sent today: ${sentToday}/${DAILY_CAP} new (daily left: ${remaining}, this-run cap: ${runRemaining}) | ${followUpsSentToday}/${FOLLOWUP_DAILY_CAP} follow-ups (daily left: ${followUpRemaining}, this-run cap: ${followUpRunRemaining})`
   );
 
   // 3. Clean up any queued rows below MIN_MATCH_SCORE, then send top queued matches
@@ -731,14 +790,16 @@ async function main() {
   }
 
   let sentCount = 0;
-  if (remaining > 0) {
+  if (senderCooldownActive) {
+    console.log("Skipping new sends due to active Gmail 69585 cooldown.");
+  } else if (runRemaining > 0) {
     const rawReady = await prisma.outreachApplication.findMany({
       where: {
         status: "queued",
         matchScore: { gte: MIN_MATCH_SCORE },
       },
       orderBy: [{ matchScore: "desc" }, { createdAt: "asc" }],
-      take: Math.max(remaining * 6, 150),
+      take: Math.max(runRemaining * 6, 150),
     });
 
     // Prioritize hiring_hr -> founders/cto/ceo -> team/hello -> generic contact, then matchScore DESC
@@ -755,7 +816,7 @@ async function main() {
         matchReasons: { has: FUNDED_COLD_TAG },
       },
     });
-    const fundedReserveLeft = Math.max(0, Math.min(FUNDED_COLD_RESERVE - fundedSentToday, remaining));
+    const fundedReserveLeft = Math.max(0, Math.min(FUNDED_COLD_RESERVE - fundedSentToday, runRemaining));
     const fundedPool = rawReady
       .filter((a) => a.matchReasons.includes(FUNDED_COLD_TAG))
       .sort(rankCompare);
@@ -767,7 +828,7 @@ async function main() {
     const readyToSend = [...reservedFunded, ...activePool, ...overflowFunded];
 
     for (const app of readyToSend) {
-      if (remaining <= 0) break;
+      if (runRemaining <= 0) break;
       const isFundedCold = app.matchReasons.includes(FUNDED_COLD_TAG);
       if (
         isBigMncCompany(app.companyName) ||
@@ -787,6 +848,7 @@ async function main() {
         console.log(
           `[DRY RUN] Would send [p${getEmailPriorityRank(app.emailCategory, app.targetEmail)}${isFundedCold ? ",funded" : ""}] to ${app.targetEmail} (${app.emailCategory}) | ${app.companyName} - ${app.roleTitle} (${app.matchScore}%)`
         );
+        runRemaining -= 1;
         remaining -= 1;
         continue;
       }
@@ -818,35 +880,40 @@ async function main() {
         });
         sentCount += 1;
         remaining -= 1;
+        runRemaining -= 1;
         console.log(`Sent [${sentCount}] -> ${app.targetEmail} (${app.companyName})`);
-        if (remaining > 0) {
-          await new Promise((r) => setTimeout(r, 15_000));
+        if (runRemaining > 0) {
+          const delayMs = nextSendDelayMs();
+          console.log(`Waiting ${Math.round(delayMs / 1000)}s before next send...`);
+          await new Promise((r) => setTimeout(r, delayMs));
         }
       } catch (err) {
         console.error(`Failed sending to ${app.targetEmail}:`, err);
       }
     }
   } else {
-    console.log("Daily new-application cap reached.");
+    console.log(remaining <= 0 ? "Daily new-application cap reached." : "Per-run new-application cap reached.");
   }
 
   console.log(`Weekday outreach completed. Sent ${sentCount} new applications.`);
 
-  // 4. Send polite 4-day follow-ups using separate FOLLOWUP_DAILY_CAP (default 8/day)
-  if (followUpRemaining > 0) {
+  // 4. Send polite 4-day follow-ups using separate FOLLOWUP_DAILY_CAP / FOLLOWUP_PER_RUN_CAP
+  if (senderCooldownActive) {
+    console.log("Skipping follow-ups due to active Gmail 69585 cooldown.");
+  } else if (followUpRunRemaining > 0) {
     const dueFollowUps = await prisma.outreachApplication.findMany({
       where: {
         status: "sent",
         followUpAt: { lte: new Date() },
       },
       orderBy: { followUpAt: "asc" },
-      take: Math.max(followUpRemaining * 4, 32),
+      take: Math.max(followUpRunRemaining * 4, 32),
     });
 
     let followUpsSent = 0;
     let dryRunFollowUps = 0;
     for (const app of dueFollowUps) {
-      if (followUpRemaining <= 0 || dryRunFollowUps >= followUpRemaining) break;
+      if (followUpRunRemaining <= 0 || dryRunFollowUps >= followUpRunRemaining) break;
       if (isBigMncCompany(app.companyName)) continue;
       if (isAggregatorCompanyName(app.companyName)) continue;
       if (!isEntryLevelOrInternSoftwareRole(app.roleTitle, app.companyName)) continue;
@@ -882,9 +949,12 @@ async function main() {
         });
         followUpsSent += 1;
         followUpRemaining -= 1;
+        followUpRunRemaining -= 1;
         console.log(`Follow-up [${followUpsSent}] -> ${app.targetEmail} (${app.companyName})`);
-        if (followUpRemaining > 0) {
-          await new Promise((r) => setTimeout(r, 15_000));
+        if (followUpRunRemaining > 0) {
+          const delayMs = nextSendDelayMs();
+          console.log(`Waiting ${Math.round(delayMs / 1000)}s before next follow-up...`);
+          await new Promise((r) => setTimeout(r, delayMs));
         }
       } catch (err) {
         console.error(`Follow-up failed for ${app.targetEmail}:`, err);
@@ -892,7 +962,7 @@ async function main() {
     }
     console.log(`Sent ${followUpsSent} follow-ups.`);
   } else {
-    console.log("Daily follow-up cap reached.");
+    console.log(followUpRemaining <= 0 ? "Daily follow-up cap reached." : "Per-run follow-up cap reached.");
   }
 }
 

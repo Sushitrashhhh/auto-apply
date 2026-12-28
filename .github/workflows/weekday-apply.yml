@@ -16,7 +16,7 @@ on:
       daily_cap:
         description: "Max emails to send per day (1-30)"
         required: false
-        default: "25"
+        default: "15"
       dry_run:
         description: "Set true to test matching without sending emails"
         required: false
@@ -82,8 +82,12 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
           BRAVE_SEARCH_API_KEY: ${{ secrets.BRAVE_SEARCH_API_KEY }}
-          OUTREACH_DAILY_CAP: ${{ inputs.daily_cap || '25' }}
-          OUTREACH_FOLLOWUP_DAILY_CAP: "15"
+          OUTREACH_DAILY_CAP: ${{ inputs.daily_cap || '15' }}
+          OUTREACH_PER_RUN_CAP: "5"
+          OUTREACH_FOLLOWUP_DAILY_CAP: "8"
+          OUTREACH_FOLLOWUP_PER_RUN_CAP: "4"
+          OUTREACH_SEND_DELAY_MIN_SEC: "60"
+          OUTREACH_SEND_DELAY_MAX_SEC: "120"
           OUTREACH_FUNDED_COLD_RESERVE: "5"
           PROOF_OF_WORK_URL: ${{ secrets.PROOF_OF_WORK_URL }}
           OUTREACH_DRY_RUN: ${{ inputs.dry_run || 'false' }}
