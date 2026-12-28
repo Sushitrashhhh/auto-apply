@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { resolvePythonExecutable } from "@/lib/python-env";
 import { NCR_CITIES, SOURCES_CATALOG } from "@/lib/types";
 
 interface CollectorFundingEvent {
@@ -75,25 +76,13 @@ export interface ScoutParams {
   forceRefresh: boolean;
 }
 
-function getPythonExecutable(): string {
-  if (process.env.COLLECTOR_PYTHON) {
-    return process.env.COLLECTOR_PYTHON;
-  }
-  const segments = ["collector", ".venv", "bin", "python"];
-  const venvPython = path.resolve(...segments);
-  if (fs.existsSync(venvPython)) {
-    return venvPython;
-  }
-  return "python3";
-}
-
 function runCollectorProcess(
   params: ScoutParams,
   skipWebsitesFile: string,
   outputFile: string
 ): Promise<CollectorOutput> {
   return new Promise((resolve, reject) => {
-    const pythonExe = getPythonExecutable();
+    const pythonExe = resolvePythonExecutable();
     const collectorDir = path.resolve("collector");
     const scriptPath = path.resolve("collector", "run.py");
     const args = [
@@ -130,7 +119,11 @@ function runCollectorProcess(
 
     let stderr = "";
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
+      if (process.platform === "win32") {
+        child.kill();
+      } else {
+        child.kill("SIGKILL");
+      }
       reject(new Error("Collector timed out after 480 seconds"));
     }, 480_000);
 

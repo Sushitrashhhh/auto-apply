@@ -1,7 +1,9 @@
+import "../src/lib/load-env";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { Prisma } from "@prisma/client";
+import { resolvePythonExecutable } from "../src/lib/python-env";
 import {
   deprecateBlockedEmails,
   DEPRECATED_EMAIL_TAG,
@@ -119,8 +121,7 @@ async function syncGmailBounces(): Promise<number> {
   }
   const scriptPath = path.resolve("collector", "sync_bounces.py");
   if (!fs.existsSync(scriptPath)) return 0;
-  const venvPy = path.resolve("collector", ".venv", "bin", "python");
-  const pyExe = fs.existsSync(venvPy) ? venvPy : "python3";
+  const pyExe = resolvePythonExecutable();
   try {
     const raw = execFileSync(pyExe, [scriptPath], {
       encoding: "utf-8",
@@ -157,8 +158,7 @@ async function syncGmailReplies(): Promise<number> {
   }
   const scriptPath = path.resolve("collector", "sync_replies.py");
   if (!fs.existsSync(scriptPath)) return 0;
-  const venvPy = path.resolve("collector", ".venv", "bin", "python");
-  const pyExe = fs.existsSync(venvPy) ? venvPy : "python3";
+  const pyExe = resolvePythonExecutable();
   try {
     const raw = execFileSync(pyExe, [scriptPath], {
       encoding: "utf-8",

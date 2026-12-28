@@ -1,3 +1,4 @@
+import "../src/lib/load-env";
 import { ensureDbConnected } from "../src/lib/prisma";
 import { pruneOldJobOpenings } from "../src/lib/prune-jobs";
 import { executeScoutRun } from "../src/lib/scout-runner";

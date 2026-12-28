@@ -85,7 +85,7 @@ jobs:
           OUTREACH_DAILY_CAP: ${{ inputs.daily_cap || '25' }}
           OUTREACH_FOLLOWUP_DAILY_CAP: "15"
           OUTREACH_FUNDED_COLD_RESERVE: "5"
-          PROOF_OF_WORK_URL: "https://github.com/mehuldotdev/repo"
+          PROOF_OF_WORK_URL: ${{ secrets.PROOF_OF_WORK_URL }}
           OUTREACH_DRY_RUN: ${{ inputs.dry_run || 'false' }}
           FORCE_WEEKEND: ${{ inputs.force_weekend || 'false' }}
           FORCE_SEND_NOW: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}

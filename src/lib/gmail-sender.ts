@@ -2,8 +2,10 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import nodemailer from "nodemailer";
 import { classifyViableOutreachEmail, hasDeliverableMx } from "@/lib/email-filter";
+import { resolvePythonExecutable } from "@/lib/python-env";
 import {
   buildResumeHtml,
   type ProfileHeader,
@@ -18,15 +20,15 @@ export function renderHtmlToPdfBuffer(html: string): Promise<Buffer> {
     const pdfPath = path.join(tmpDir, `resume_${id}.pdf`);
     fs.writeFileSync(htmlPath, html, "utf-8");
 
-    const venvPy = path.resolve("collector", ".venv", "bin", "python");
-    const pyExe = fs.existsSync(venvPy) ? venvPy : "python3";
+    const pyExe = resolvePythonExecutable();
     const script = [
+      "from pathlib import Path",
       "from playwright.sync_api import sync_playwright",
       "import sys",
       "with sync_playwright() as p:",
       "  b = p.chromium.launch(headless=True)",
       "  pg = b.new_page()",
-      "  pg.goto('file://' + sys.argv[1], wait_until='load')",
+      "  pg.goto(Path(sys.argv[1]).resolve().as_uri(), wait_until='load')",
       "  pg.evaluate('() => document.fonts.ready')",
       "  pg.pdf(path=sys.argv[2], format='A4', print_background=True, prefer_css_page_size=True, tagged=True)",
       "  b.close()",
@@ -62,7 +64,7 @@ export async function renderTailoredResumePdf(
 ): Promise<{ html: string; pdfBuffer: Buffer | null }> {
   const fontDir = path.resolve("assets", "fonts");
   const hasLocalFonts = fs.existsSync(path.join(fontDir, "cmunrm.ttf"));
-  const localFontUrl = hasLocalFonts ? `file://${fontDir.replace(/\\/g, "/")}` : undefined;
+  const localFontUrl = hasLocalFonts ? pathToFileURL(fontDir).href : undefined;
   const html = buildResumeHtml(profile, tailored, localFontUrl);
   try {
     const pdfBuffer = await renderHtmlToPdfBuffer(html);

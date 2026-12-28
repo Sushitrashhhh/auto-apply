@@ -1,3 +1,4 @@
+import "../src/lib/load-env";
 import { runLiveJobsSync } from "./ingest-jobs";
 
 const intervalMinutes = Math.max(
