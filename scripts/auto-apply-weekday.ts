@@ -554,6 +554,13 @@ async function main() {
         targets.employeeTarget?.classified.email
       );
 
+      if (tailored.matchScore === null) {
+        console.warn(
+          `Skipping ${op.startup.name} - ${op.title}: invalid/missing matchScore (requires manual review).`
+        );
+        continue;
+      }
+
       for (const item of pairList) {
         if (seenStartupType.has(`${op.startup.id}::${item.type}`)) continue;
         const verified = classifyViableOutreachEmail(item.target.classified.email);
@@ -675,6 +682,12 @@ async function main() {
           },
           null
         );
+        if (tailored.matchScore === null) {
+          console.warn(
+            `Skipping funded cold outreach ${s.name}: invalid/missing matchScore (requires manual review).`
+          );
+          continue;
+        }
         const reasons = tailored.matchReasons.includes(FUNDED_COLD_TAG)
           ? tailored.matchReasons
           : [...tailored.matchReasons, FUNDED_COLD_TAG];

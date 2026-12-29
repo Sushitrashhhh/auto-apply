@@ -4,6 +4,7 @@ import {
   pickBestViableEmails,
   type ClassifiedEmail,
 } from "@/lib/email-filter";
+import { parseMatchScore } from "@/lib/outreach-scoring";
 import type {
   ResumeExperience,
   ResumeProject,
@@ -31,7 +32,7 @@ export interface JobCandidateInput {
 }
 
 export interface TailoredOutput {
-  matchScore: number;
+  matchScore: number | null;
   matchReasons: string[];
   tailoredResume: TailoredResumeData;
   coverSubject: string;
@@ -742,10 +743,22 @@ async function callLlmTailor(
       if (mergedProjects.length >= 3) break;
     }
     const parsedExp = asExperience(parsed.tailoredResume.experience);
+    const parsedScore = parseMatchScore(parsed.matchScore);
+    const baseReasons = Array.isArray(parsed.matchReasons)
+      ? parsed.matchReasons.slice(0, 4)
+      : [];
+    if (parsedScore === null) {
+      console.warn(
+        `LLM returned invalid/missing matchScore (${String(parsed.matchScore)}) for ${job.companyName} - ${job.roleTitle}; flagging for manual review.`
+      );
+    }
 
     return {
-      matchScore: Math.min(100, Math.max(0, Number(parsed.matchScore) || 70)),
-      matchReasons: Array.isArray(parsed.matchReasons) ? parsed.matchReasons.slice(0, 4) : [],
+      matchScore: parsedScore,
+      matchReasons:
+        parsedScore === null
+          ? [...baseReasons.slice(0, 3), "invalid_llm_match_score"]
+          : baseReasons,
       tailoredResume: {
         targetTitle: parsed.tailoredResume.targetTitle || job.roleTitle,
         summary: parsed.tailoredResume.summary || profile.summary || "",

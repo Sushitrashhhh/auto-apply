@@ -234,6 +234,10 @@ export async function POST(request: NextRequest) {
           targets.employeeTarget?.classified.email
         );
 
+        if (tailored.matchScore === null) {
+          continue;
+        }
+
         for (const item of pairList) {
           if (seenStartupType.has(`${op.startup.id}::${item.type}`)) continue;
           const verified = classifyViableOutreachEmail(item.target.classified.email);
