@@ -4,6 +4,11 @@ import { prisma } from "@/lib/prisma";
 import { loadDeprecatedEmails } from "@/lib/email-deprecation";
 import { classifyViableOutreachEmail } from "@/lib/email-filter";
 import {
+  buildOutreachDedupIndex,
+  checkDuplicateOutreach,
+  registerOutreachInDedupIndex,
+} from "@/lib/outreach-dedup";
+import {
   discoverDeepOutreachTargets,
   scoreAndTailorJob,
 } from "@/lib/outreach-engine";
@@ -131,14 +136,26 @@ export async function POST(request: NextRequest) {
       take: 600,
     });
 
-    // Skip startup+type pairs already queued or sent
+    // Skip startup+type, email, job opening, or normalized company domain already queued or sent
     const existing = await prisma.outreachApplication.findMany({
-      select: { startupId: true, roleTitle: true, outreachType: true, targetEmail: true },
+      select: {
+        startupId: true,
+        jobOpeningId: true,
+        outreachType: true,
+        targetEmail: true,
+        startup: { select: { domain: true, website: true } },
+      },
     });
-    const seenStartupType = new Set(
-      existing.map((e) => `${e.startupId}::${e.outreachType}`)
+    const dedupIndex = buildOutreachDedupIndex(
+      existing.map((e) => ({
+        startupId: e.startupId,
+        jobOpeningId: e.jobOpeningId,
+        outreachType: e.outreachType,
+        targetEmail: e.targetEmail,
+        companyDomain: e.startup?.domain ?? null,
+        companyWebsite: e.startup?.website ?? null,
+      }))
     );
-    const seenEmails = new Set(existing.map((e) => e.targetEmail.toLowerCase()));
 
     // One top software/AI/data intern opening per startup to inspect deeply for firm + employee referral emails
     const candidateJobs: typeof openings = [];
@@ -149,7 +166,19 @@ export async function POST(request: NextRequest) {
       if (isBigMncCompany(op.startup.name)) continue;
       if (isAggregatorCompanyName(op.startup.name)) continue;
       if (pickedStartups.has(op.startupId)) continue;
-      if (seenStartupType.has(`${op.startupId}::firm_application`) && seenStartupType.has(`${op.startupId}::employee_referral`)) {
+      const firmDup = checkDuplicateOutreach(dedupIndex, {
+        startupId: op.startupId,
+        jobOpeningId: op.id,
+        outreachType: "firm_application",
+        companyWebsite: op.startup.website,
+      });
+      const referralDup = checkDuplicateOutreach(dedupIndex, {
+        startupId: op.startupId,
+        jobOpeningId: op.id,
+        outreachType: "employee_referral",
+        companyWebsite: op.startup.website,
+      });
+      if (firmDup && referralDup) {
         continue;
       }
       if (
@@ -239,11 +268,26 @@ export async function POST(request: NextRequest) {
         }
 
         for (const item of pairList) {
-          if (seenStartupType.has(`${op.startup.id}::${item.type}`)) continue;
           const verified = classifyViableOutreachEmail(item.target.classified.email);
-          if (!verified || seenEmails.has(verified.email)) continue;
-          seenEmails.add(verified.email);
-          seenStartupType.add(`${op.startup.id}::${item.type}`);
+          if (!verified) continue;
+          if (
+            checkDuplicateOutreach(dedupIndex, {
+              startupId: op.startup.id,
+              jobOpeningId: op.id,
+              outreachType: item.type,
+              targetEmail: verified.email,
+              companyWebsite: op.startup.website,
+            })
+          ) {
+            continue;
+          }
+          registerOutreachInDedupIndex(dedupIndex, {
+            startupId: op.startup.id,
+            jobOpeningId: op.id,
+            outreachType: item.type,
+            targetEmail: verified.email,
+            companyWebsite: op.startup.website,
+          });
 
           const isReferral = item.type === "employee_referral";
           await prisma.outreachApplication.upsert({

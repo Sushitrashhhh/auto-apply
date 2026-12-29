@@ -20,6 +20,11 @@ import {
   sendSelfDigestEmail,
 } from "../src/lib/gmail-sender";
 import {
+  buildOutreachDedupIndex,
+  checkDuplicateOutreach,
+  registerOutreachInDedupIndex,
+} from "../src/lib/outreach-dedup";
+import {
   discoverDeepOutreachTargets,
   scoreAndTailorJob,
 } from "../src/lib/outreach-engine";
@@ -384,10 +389,24 @@ async function main() {
     (op.postedDate ?? op.discoveredAt) >= freshnessCutoff;
 
   const existingApps = await prisma.outreachApplication.findMany({
-    select: { startupId: true, outreachType: true, targetEmail: true },
+    select: {
+      startupId: true,
+      jobOpeningId: true,
+      outreachType: true,
+      targetEmail: true,
+      startup: { select: { domain: true, website: true } },
+    },
   });
-  const seenStartupType = new Set(existingApps.map((a) => `${a.startupId}::${a.outreachType}`));
-  const seenEmails = new Set(existingApps.map((a) => a.targetEmail.toLowerCase()));
+  const dedupIndex = buildOutreachDedupIndex(
+    existingApps.map((a) => ({
+      startupId: a.startupId,
+      jobOpeningId: a.jobOpeningId,
+      outreachType: a.outreachType,
+      targetEmail: a.targetEmail,
+      companyDomain: a.startup?.domain ?? null,
+      companyWebsite: a.startup?.website ?? null,
+    }))
+  );
 
   let queuedNow = 0;
   const seenPicked = new Set<string>();
@@ -395,7 +414,14 @@ async function main() {
     if (seenPicked.has(op.startupId)) return false;
     if (isBigMncCompany(op.startup.name)) return false;
     if (isAggregatorCompanyName(op.startup.name)) return false;
-    if (seenStartupType.has(`${op.startupId}::firm_application`)) {
+    if (
+      checkDuplicateOutreach(dedupIndex, {
+        startupId: op.startupId,
+        jobOpeningId: op.id,
+        outreachType: "firm_application",
+        companyWebsite: op.startup.website,
+      })
+    ) {
       return false;
     }
     if (
@@ -574,11 +600,23 @@ async function main() {
       }
 
       for (const item of pairList) {
-        if (seenStartupType.has(`${op.startup.id}::${item.type}`)) continue;
         const verified = classifyViableOutreachEmail(item.target.classified.email);
-        if (!verified || seenEmails.has(verified.email)) continue;
-        seenEmails.add(verified.email);
-        seenStartupType.add(`${op.startup.id}::${item.type}`);
+        if (!verified) continue;
+        const dupReason = checkDuplicateOutreach(dedupIndex, {
+          startupId: op.startup.id,
+          jobOpeningId: op.id,
+          outreachType: item.type,
+          targetEmail: verified.email,
+          companyWebsite: op.startup.website,
+        });
+        if (dupReason) continue;
+        registerOutreachInDedupIndex(dedupIndex, {
+          startupId: op.startup.id,
+          jobOpeningId: op.id,
+          outreachType: item.type,
+          targetEmail: verified.email,
+          companyWebsite: op.startup.website,
+        });
 
         const isReferral = item.type === "employee_referral";
         await prisma.outreachApplication.upsert({
@@ -649,7 +687,11 @@ async function main() {
       (s) =>
         !isBigMncCompany(s.name) &&
         !isAggregatorCompanyName(s.name) &&
-        !seenStartupType.has(`${s.id}::firm_application`) &&
+        !checkDuplicateOutreach(dedupIndex, {
+          startupId: s.id,
+          outreachType: "firm_application",
+          companyWebsite: s.website,
+        }) &&
         !isRecentlyScannedWithoutEmail(s.lastEnrichStatus, s.lastEnrichedAt)
     );
     let fundedQueued = 0;
@@ -672,7 +714,17 @@ async function main() {
           continue;
         }
         const verified = classifyViableOutreachEmail(pickedTarget.classified.email);
-        if (!verified || seenEmails.has(verified.email)) continue;
+        if (!verified) continue;
+        if (
+          checkDuplicateOutreach(dedupIndex, {
+            startupId: s.id,
+            outreachType: "firm_application",
+            targetEmail: verified.email,
+            companyWebsite: s.website,
+          })
+        ) {
+          continue;
+        }
 
         const tailored = await scoreAndTailorJob(
           profile,
@@ -703,8 +755,12 @@ async function main() {
         const reasons = tailored.matchReasons.includes(FUNDED_COLD_TAG)
           ? tailored.matchReasons
           : [...tailored.matchReasons, FUNDED_COLD_TAG];
-        seenEmails.add(verified.email);
-        seenStartupType.add(`${s.id}::firm_application`);
+        registerOutreachInDedupIndex(dedupIndex, {
+          startupId: s.id,
+          outreachType: "firm_application",
+          targetEmail: verified.email,
+          companyWebsite: s.website,
+        });
         await prisma.outreachApplication.upsert({
           where: {
             startupId_roleTitle_outreachType: {
