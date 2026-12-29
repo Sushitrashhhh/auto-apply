@@ -10,6 +10,7 @@ import type {
   ResumeProject,
   TailoredResumeData,
 } from "@/lib/resume-pdf";
+import { validateTailoredResume } from "@/lib/resume-validator";
 import { hasSearchApiConfigured, searchWebSnippets } from "@/lib/search-api";
 
 const EMAIL_REGEX = /\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,12}\b/g;
@@ -753,19 +754,31 @@ async function callLlmTailor(
       );
     }
 
+    const validation = validateTailoredResume(profile, {
+      targetTitle: parsed.tailoredResume.targetTitle || job.roleTitle,
+      summary: parsed.tailoredResume.summary || profile.summary || "",
+      skills: verifiedSkills.length > 0 ? verifiedSkills : profile.skills,
+      projects: mergedProjects.length > 0 ? mergedProjects : projects.slice(0, 3),
+      experience: parsedExp.length > 0 ? parsedExp : experience,
+    });
+    if (!validation.valid) {
+      console.warn(
+        `Resume validation reverted flagged claim(s) for ${job.companyName} - ${job.roleTitle}: ${validation.issues.join(" | ")}`
+      );
+    }
+
+    const reasons = [...baseReasons];
+    if (parsedScore === null && !reasons.includes("invalid_llm_match_score")) {
+      reasons.push("invalid_llm_match_score");
+    }
+    if (!validation.valid && !reasons.includes("resume_validation_fallback")) {
+      reasons.push("resume_validation_fallback");
+    }
+
     return {
       matchScore: parsedScore,
-      matchReasons:
-        parsedScore === null
-          ? [...baseReasons.slice(0, 3), "invalid_llm_match_score"]
-          : baseReasons,
-      tailoredResume: {
-        targetTitle: parsed.tailoredResume.targetTitle || job.roleTitle,
-        summary: parsed.tailoredResume.summary || profile.summary || "",
-        skills: verifiedSkills.length > 0 ? verifiedSkills : profile.skills,
-        projects: mergedProjects.length > 0 ? mergedProjects : projects.slice(0, 3),
-        experience: parsedExp.length > 0 ? parsedExp : experience,
-      },
+      matchReasons: reasons.slice(0, 4),
+      tailoredResume: validation.sanitized,
       coverSubject: parsed.coverSubject || fallback.coverSubject,
       coverBody: parsed.coverBody,
       referralSubject: parsed.referralSubject || fallback.referralSubject,

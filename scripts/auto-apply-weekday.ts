@@ -25,6 +25,7 @@ import {
 } from "../src/lib/outreach-engine";
 import { isOutreachEnabled } from "../src/lib/outreach-guard";
 import { ensureDbConnected, prisma } from "../src/lib/prisma";
+import { validateTailoredResume } from "../src/lib/resume-validator";
 import { getSearchApiUsage, hasSearchApiConfigured } from "../src/lib/search-api";
 import type { TailoredResumeData } from "../src/lib/resume-pdf";
 import {
@@ -883,8 +884,14 @@ async function main() {
         continue;
       }
 
-      const tailored = app.tailoredResumeJson as unknown as TailoredResumeData;
-      const { pdfBuffer } = await renderTailoredResumePdf(profile, tailored);
+      const rawTailored = app.tailoredResumeJson as unknown as TailoredResumeData;
+      const resumeCheck = validateTailoredResume(profile, rawTailored);
+      if (!resumeCheck.valid) {
+        console.warn(
+          `[RESUME CHECK] Flagged & reverted claim(s) for ${app.companyName} (${app.targetEmail}): ${resumeCheck.issues.join(" | ")}`
+        );
+      }
+      const { pdfBuffer } = await renderTailoredResumePdf(profile, resumeCheck.sanitized);
       const safeFile = `${profile.fullName}_${app.companyName}_Resume.pdf`.replace(
         /[^a-zA-Z0-9._-]+/g,
         "_"
