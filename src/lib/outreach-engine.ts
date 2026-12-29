@@ -513,21 +513,32 @@ function deterministicTailor(
     profile.summary?.trim() ||
     `B.Tech CSE developer skilled in ${topStackStr || "backend, AI, and full-stack engineering"}, applying for ${job.roleTitle} at ${job.companyName}.`;
 
-  const rawBullet = (topProj?.bullets[0] ?? "I shipped production features end-to-end")
-    .trim()
-    .replace(/\.+$/, "");
-  const formattedBullet = /^[A-Z][a-z]+ed\b/.test(rawBullet)
-    ? `I ${rawBullet.charAt(0).toLowerCase()}${rawBullet.slice(1)}`
-    : rawBullet;
-  const projMention = topProj
-    ? `Recently I built ${topProj.name}${topProj.tech ? ` (${topProj.tech})` : ""}, where ${formattedBullet}.`
-    : `I have hands-on experience shipping projects with ${topStackStr || "modern web & backend tools"}.`;
-
-  const proofUrl = process.env.PROOF_OF_WORK_URL?.trim() || "";
-  const powLine = proofUrl
-    ? ` I also built this automated outreach & resume-tailoring pipeline: ${proofUrl}.`
+  const firstName = profile.fullName.trim().split(/\s+/)[0] || profile.fullName;
+  const rawBullet = (topProj?.bullets[0] ?? "").trim().replace(/\.+$/, "");
+  const cleanBullet = rawBullet
+    ? rawBullet.charAt(0).toLowerCase() + rawBullet.slice(1)
     : "";
-  const linkLine = [profile.portfolio, profile.github].filter(Boolean).join(" | ");
+  const hasPastVerb = /^(built|engineered|developed|designed|implemented|created|shipped|automated|reduced|cut|trained|deployed)\b/i.test(cleanBullet);
+  const projectSentence = topProj
+    ? hasPastVerb
+      ? `Most recently, I worked on ${topProj.name}${topProj.tech ? ` (${topProj.tech.split(",").slice(0, 3).map((t) => t.trim()).join(", ")})` : ""}. In that project, I ${cleanBullet}.`
+      : `Most recently, I worked on ${topProj.name}: ${rawBullet}.`
+    : `I have built projects using ${topStackStr || "Python, TypeScript, and PostgreSQL"}.`;
+
+  // Deterministic lightweight variation per company so fallback emails don't look copy-pasted
+  const hash = Array.from(job.companyName).reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+  const greetings = [`Hi ${job.companyName} team,`, `Hello ${job.companyName} team,`, `Hi there,`];
+  const openers = [
+    `I saw the ${job.roleTitle} opening at ${job.companyName} and wanted to apply.`,
+    `Applying for the ${job.roleTitle} role at ${job.companyName}.`,
+    `Writing regarding the ${job.roleTitle} position at ${job.companyName}.`,
+  ];
+  const closers = [
+    `I've attached my resume.`,
+    `Resume is attached.`,
+    `Attached my resume for review.`,
+  ];
+  const linkLine = [profile.github, profile.portfolio].filter(Boolean).join(" and ");
 
   const fundingBits = job.fundedColdOutreach
     ? [job.fundedColdOutreach.fundingStage, job.fundedColdOutreach.fundingAmount]
@@ -535,43 +546,43 @@ function deterministicTailor(
         .join(" ")
     : "";
   const coverSubject = job.fundedColdOutreach
-    ? `Software / AI Intern — ${job.companyName} (${profile.fullName})`
-    : `Application: ${job.roleTitle} — ${profile.fullName}`;
+    ? `Engineering intern inquiry - ${profile.fullName}`
+    : `${job.roleTitle} - ${profile.fullName}`;
   const coverBody = job.fundedColdOutreach
     ? [
-        `Hi ${job.companyName} team,`,
+        greetings[hash % greetings.length],
         ``,
-        `Congrats on${fundingBits ? ` your recent ${fundingBits} round` : " what you're building at " + job.companyName}! ${projMention}${powLine}`,
+        `Saw news about ${job.companyName}${fundingBits ? ` (${fundingBits})` : ""} and wanted to ask if you're looking for an engineering intern. ${projectSentence}`,
         ``,
-        `I'm looking for a January software/AI engineering internship${topStackStr ? ` working with ${topStackStr}` : ""} and can start immediately. Attached my 1-page resume${linkLine ? ` (${linkLine})` : ""} — happy to take a quick build task if you're adding engineers.`,
+        `I can join right away and work across ${topStackStr || "Python, FastAPI, and TypeScript"}. ${closers[hash % closers.length]}${linkLine ? ` More of my work is at ${linkLine}.` : ""}`,
         ``,
         `Best,`,
-        `${profile.fullName}`,
+        `${firstName}`,
         profile.phone ? `${profile.email} | ${profile.phone}` : profile.email,
       ].join("\n")
     : [
-        `Hi ${job.companyName} team,`,
+        greetings[hash % greetings.length],
         ``,
-        `I noticed you're hiring for ${job.roleTitle} and wanted to reach out directly. ${projMention}${powLine}`,
+        `${openers[hash % openers.length]} ${projectSentence}`,
         ``,
-        `I'm available to start immediately${topStackStr ? ` and work hands-on with ${topStackStr}` : ""}. Attached my tailored 1-page resume${linkLine ? ` (${linkLine})` : ""}.`,
+        `${closers[hash % closers.length]}${linkLine ? ` You can also see my code and projects at ${linkLine}.` : ""} Happy to chat or take a short technical task if helpful.`,
         ``,
         `Best,`,
-        `${profile.fullName}`,
+        `${firstName}`,
         profile.phone ? `${profile.email} | ${profile.phone}` : profile.email,
       ].join("\n");
 
   const empName = employeeEmail ? extractEmployeeGreetingName(employeeEmail) : "";
-  const referralSubject = `Quick referral request — ${job.roleTitle} at ${job.companyName}`;
+  const referralSubject = `Question about ${job.roleTitle} at ${job.companyName}`;
   const referralBody = [
-    empName ? `Hi ${empName},` : `Hi there,`,
+    empName ? `Hi ${empName},` : `Hi,`,
     ``,
-    `Hope you're doing well! I saw ${job.companyName} is hiring for ${job.roleTitle} and noticed your work on the team. ${projMention}`,
+    `I'm applying for the ${job.roleTitle} role at ${job.companyName}. ${projectSentence}`,
     ``,
-    `If you feel my background (${topStackStr || "Node.js, TypeScript, PostgreSQL, Next.js"}) aligns, would you be open to referring me or pointing me to the right hiring manager? Attached my tailored 1-page resume${linkLine ? ` (${linkLine})` : ""}.`,
+    `If you think it's a reasonable fit, would you be open to referring me or pointing me to whoever owns hiring for this? ${closers[hash % closers.length]}${linkLine ? ` (${linkLine})` : ""}`,
     ``,
-    `Thanks a ton,`,
-    `${profile.fullName}`,
+    `Thanks,`,
+    `${firstName}`,
     profile.phone ? `${profile.email} | ${profile.phone}` : profile.email,
   ].join("\n");
 
@@ -614,9 +625,13 @@ async function callLlmTailor(
     "2. Only reorder skills from MASTER PROFILE so JD-matching ones come first.",
     "3. Keep ALL experience entries from MASTER PROFILE verbatim or lightly aligned (NEVER omit experience).",
     "4. Select ALL 3 projects from MASTER PROFILE ordered by JD relevance (preserve project links and keep all 3 bullets per project); lightly polish bullet wording to mirror JD terminology without fabricating facts.",
-    "5. Write BOTH:",
-    "   - coverSubject & coverBody: concise 4-5 line direct application email to the company hiring team (or, if targetJob.fundedColdOutreach is present, a crisp founder/CTO note referencing their recent funding round and offering to start immediately as a January software/AI intern / take a quick build task). Include the proof-of-work URL if targetJob.proofOfWorkUrl is non-null.",
-    "   - referralSubject & referralBody: concise 4-line polite referral request email to an employee/engineer/founder at the company asking if they'd refer the candidate for the role.",
+    "5. Write BOTH emails so they sound like a real CS student emailing a busy engineer/recruiter (NOT AI-generated):",
+    "   - Keep each email to 3-4 short, plain sentences (60-90 words total), no fluff, no bullet lists, no em-dashes (use normal hyphens or commas).",
+    "   - Subject format: '<Role Title> - <Candidate Full Name>' (no 'Application:' spam prefix, no em-dash).",
+    "   - BANNED phrases: 'I hope this email finds you well', 'Hope you are doing well', 'I noticed you are hiring', 'wanted to reach out directly', 'tailored', '1-page', 'automated outreach', 'passionate', 'thrilled', 'excited to', 'leverage', 'delve', 'robust', 'seamlessly', 'spearheaded', 'synergy', 'dynamic', 'cutting-edge', 'impactful', 'Thanks a ton', 'aligns well'.",
+    "   - Mention 1 specific relevant project or experience concretely (never fabricate facts), say simply 'Resume is attached.' or 'I've attached my resume.', include portfolio/GitHub naturally, and sign off with 'Best,' + first name + email/phone.",
+    "   - coverSubject & coverBody: direct email to the company hiring team (or if targetJob.fundedColdOutreach is present, a brief founder/CTO note mentioning their round and offering to help immediately).",
+    "   - referralSubject & referralBody: short, polite referral ask to an engineer/founder on the team.",
     "JSON schema:",
     "{",
     '  "matchScore": number (0-100),',
@@ -775,14 +790,20 @@ async function callLlmTailor(
       reasons.push("resume_validation_fallback");
     }
 
+    const normalizeBody = (body: string) =>
+      body
+        .replace(/^(Hi[^,\n]{0,50},|Hello[^,\n]{0,50},)\s+(?!\n)/i, "$1\n\n")
+        .replace(/\s+(Best,|Thanks,|Regards,)\s*/i, "\n\n$1\n")
+        .trim();
+
     return {
       matchScore: parsedScore,
       matchReasons: reasons.slice(0, 4),
       tailoredResume: validation.sanitized,
-      coverSubject: parsed.coverSubject || fallback.coverSubject,
-      coverBody: parsed.coverBody,
-      referralSubject: parsed.referralSubject || fallback.referralSubject,
-      referralBody: parsed.referralBody || fallback.referralBody,
+      coverSubject: (parsed.coverSubject || fallback.coverSubject).replace(/\s*[—–]\s*/g, " - "),
+      coverBody: normalizeBody(parsed.coverBody),
+      referralSubject: (parsed.referralSubject || fallback.referralSubject).replace(/\s*[—–]\s*/g, " - "),
+      referralBody: normalizeBody(parsed.referralBody || fallback.referralBody),
     };
   } catch {
     return null;

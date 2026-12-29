@@ -1033,10 +1033,10 @@ async function main() {
       const followBody = [
         `Hi ${app.companyName} team,`,
         ``,
-        `Following up briefly on my application for ${app.roleTitle} sent a few days ago. I'd love to contribute right away if the role is still open.`,
+        `Just checking back on my note about the ${app.roleTitle} role. Still interested if you're interviewing, happy to share more work or do a short task.`,
         ``,
         `Best,`,
-        `${profile.fullName}`,
+        `${profile.fullName.trim().split(/\s+/)[0] || profile.fullName}`,
         profile.phone ? `${profile.email} | ${profile.phone}` : profile.email,
       ].join("\n");
 

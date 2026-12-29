@@ -70,7 +70,7 @@ def _parse_msg_utc(msg: email.message.Message) -> datetime.datetime | None:
         return None
 
 
-def fetch_bounces(days: int = 14, cooldown_hours: int = 18) -> dict[str, object]:
+def fetch_bounces(days: int = 14, cooldown_hours: int = 6) -> dict[str, object]:
     user = (os.environ.get("GMAIL_USER") or "").strip()
     pw = (os.environ.get("GMAIL_APP_PASSWORD") or "").replace(" ", "").strip()
     if not user or not pw:
@@ -143,7 +143,7 @@ def fetch_bounces(days: int = 14, cooldown_hours: int = 18) -> dict[str, object]
 
 def main() -> None:
     days = int(os.environ.get("BOUNCE_LOOKBACK_DAYS") or "14")
-    cooldown_hours = int(os.environ.get("SENDER_BLOCK_COOLDOWN_HOURS") or "18")
+    cooldown_hours = int(os.environ.get("SENDER_BLOCK_COOLDOWN_HOURS") or "6")
     try:
         result = fetch_bounces(days=days, cooldown_hours=cooldown_hours)
     except Exception as exc:

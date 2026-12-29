@@ -1,22 +1,15 @@
-name: NCR Weekday Auto-Apply (Mon-Fri)
+name: NCR Daily Auto-Apply (8 AM IST)
 
 on:
   schedule:
-    # Off-peak Mon-Fri IST slots (avoids :00 GitHub cron congestion): ~10:47 AM, 12:13 PM, 2:59 PM, 4:49 PM IST
-    - cron: "17 5 * * 1-5"
-    - cron: "43 6 * * 1-5"
-    - cron: "29 9 * * 1-5"
-    - cron: "19 11 * * 1-5"
-  workflow_run:
-    # Backup trigger whenever live job sync finishes on a weekday during IST daytime
-    workflows: ["NCR Live Jobs Pulse"]
-    types: [completed]
+    # Runs once daily at 08:00 AM IST (02:30 UTC), every day (Mon-Sun)
+    - cron: "30 2 * * *"
   workflow_dispatch:
     inputs:
       daily_cap:
         description: "Max emails to send per day (1-30)"
         required: false
-        default: "15"
+        default: "8"
       dry_run:
         description: "Set true to test matching without sending emails"
         required: false
@@ -24,7 +17,7 @@ on:
       force_weekend:
         description: "Set true to allow running on Sat/Sun (e.g. dry-run queue refill)"
         required: false
-        default: "false"
+        default: "true"
 
 concurrency:
   group: weekday-outreach
@@ -33,7 +26,7 @@ concurrency:
 jobs:
   weekday-outreach:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -86,16 +79,17 @@ jobs:
           SCOUT_SINCE_DATE: "2026-06-01"
         run: npx --yes tsx scripts/ingest-jobs.ts
 
-      - name: Run Mon-Fri Tailored Outreach & Follow-ups
+      - name: Run Daily Tailored Outreach & Follow-ups
         env:
-          OUTREACH_DAILY_CAP: ${{ inputs.daily_cap || '15' }}
-          OUTREACH_PER_RUN_CAP: "5"
-          OUTREACH_FOLLOWUP_DAILY_CAP: "8"
+          OUTREACH_DAILY_CAP: ${{ inputs.daily_cap || '8' }}
+          OUTREACH_PER_RUN_CAP: "8"
+          OUTREACH_FOLLOWUP_DAILY_CAP: "4"
           OUTREACH_FOLLOWUP_PER_RUN_CAP: "4"
-          OUTREACH_SEND_DELAY_MIN_SEC: "60"
-          OUTREACH_SEND_DELAY_MAX_SEC: "120"
-          OUTREACH_FUNDED_COLD_RESERVE: "5"
+          OUTREACH_SEND_DELAY_MIN_SEC: "90"
+          OUTREACH_SEND_DELAY_MAX_SEC: "150"
+          OUTREACH_FUNDED_COLD_RESERVE: "3"
+          SENDER_BLOCK_COOLDOWN_HOURS: "6"
           OUTREACH_DRY_RUN: ${{ inputs.dry_run || 'false' }}
-          FORCE_WEEKEND: ${{ inputs.force_weekend || 'false' }}
+          FORCE_WEEKEND: ${{ inputs.force_weekend || 'true' }}
           FORCE_SEND_NOW: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
         run: npx --yes tsx scripts/auto-apply-weekday.ts

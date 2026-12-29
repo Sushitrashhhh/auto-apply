@@ -61,6 +61,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const existing = await prisma.masterProfile.findUnique({
+      where: { id: "default" },
+      select: { experienceJson: true },
+    });
+    const nextExperience =
+      body.experienceJson !== undefined
+        ? body.experienceJson
+        : ((existing?.experienceJson as Prisma.InputJsonValue | undefined) ?? []);
+
     const profile = await prisma.masterProfile.upsert({
       where: { id: "default" },
       create: {
@@ -76,7 +85,7 @@ export async function POST(request: NextRequest) {
         summary: body.summary ?? null,
         skills: Array.isArray(body.skills) ? body.skills : [],
         projectsJson: body.projectsJson ?? [],
-        experienceJson: body.experienceJson ?? [],
+        experienceJson: nextExperience,
         rawResumeText: body.rawResumeText ?? null,
       },
       update: {
@@ -91,7 +100,7 @@ export async function POST(request: NextRequest) {
         summary: body.summary ?? null,
         skills: Array.isArray(body.skills) ? body.skills : [],
         projectsJson: body.projectsJson ?? [],
-        experienceJson: body.experienceJson ?? [],
+        ...(body.experienceJson !== undefined ? { experienceJson: body.experienceJson } : {}),
         rawResumeText: body.rawResumeText ?? null,
       },
     });

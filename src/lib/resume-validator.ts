@@ -45,6 +45,7 @@ function coerceExperience(val: unknown): ResumeExperience[] {
       role: String(item.role ?? ""),
       company: String(item.company ?? ""),
       duration: String(item.duration ?? ""),
+      location: item.location ? String(item.location) : undefined,
       bullets: Array.isArray(item.bullets)
         ? item.bullets.map((b) => String(b)).filter(Boolean)
         : [],
@@ -185,6 +186,7 @@ export function validateTailoredResume(
             role: master.role,
             company: master.company,
             duration: master.duration,
+            ...(master.location ? { location: master.location } : {}),
             bullets: entry.bullets?.length ? entry.bullets : master.bullets,
           });
         }
@@ -228,7 +230,7 @@ export function validateTailoredResume(
       checkedProjects.push({
         name: master.name,
         tech: master.tech ?? proj.tech,
-        link: master.link ?? proj.link,
+        link: master.link,
         bullets: proj.bullets?.length ? proj.bullets : [...master.bullets],
       });
     }

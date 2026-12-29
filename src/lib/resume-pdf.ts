@@ -9,6 +9,7 @@ export interface ResumeExperience {
   role: string;
   company: string;
   duration: string;
+  location?: string;
   bullets: string[];
 }
 
@@ -56,9 +57,9 @@ function normalizeHref(url: string): string {
 }
 
 const KEY_HIGHLIGHT_RE =
-  /\b(Node\.js|PostgreSQL|Postgres|pgvector|FastAPI|LangGraph|Next\.js(?:\s*\d+)?|React(?:\s*\d+)?|NestJS|Apache\s+Kafka|Kafka|Docker|Drizzle\s+ORM|Prisma\s+ORM|Prisma|TypeScript|JavaScript|Python|Gemini\s+Flash|Gemini\s+API|Inngest|Puppeteer|Chromium|Zod|JWT|RBAC|API\s+Gateway|REST\s+APIs?|Hybrid\s+Code\s+Search|Reciprocal\s+Rank\s+Fusion|Human-in-the-Loop|AI\s+agent\w*|LLM\s+evaluation\s+harness|LLM\s+outputs?|AST\s+syntax\s+validation|relational\s+schemas|structured\s+JSON\s+API\s+contracts|type\s+safety|AI-driven\s+workflows|full-stack\s+generative\s+AI|prompt\s+engineering|responsive\s+UIs?|microservices\s+backend|microservices|end-to-end\s+TypeScript\s+type\s+safety|cognitive\s+assessment\s+platform|semi-finals|1st\s+place(?:\s*\(out\s+of\s+48\s+teams\))?|\d+(?:\.\d+)?%|\d+\/\d+)\b/g;
+  /(?:Top\s+1%|#\d+|\b\d+(?:\.\d+)?%|\b\d+\s*\/\s*\d+|\b\d+(?:,\d{3})+|\b\d+(?:\.\d+)?\s*(?:ms|s)\b)/g;
 
-/** Escapes HTML safely and bolds markdown **tokens** plus key engineering metrics/stack keywords (LaTeX \textbf look). */
+/** Escapes HTML safely and bolds markdown **tokens** plus verifiable numeric outcomes (restrained LaTeX look). */
 function formatRichBullet(text: string): string {
   // Handle explicit **bold** spans first if present
   const parts = text.split(/(\*\*[^*]+\*\*)/g);
@@ -184,6 +185,7 @@ function coerceExperienceList(val: unknown): ResumeExperience[] {
       role: String(x.role ?? ""),
       company: String(x.company ?? ""),
       duration: String(x.duration ?? ""),
+      location: x.location ? String(x.location) : undefined,
       bullets: Array.isArray(x.bullets) ? x.bullets.map(String).filter(Boolean) : [],
     }))
     .filter((e) => e.role || e.company);
@@ -268,11 +270,12 @@ export function buildResumeHtml(
   const expHtml = effectiveExp
     .map((exp) => {
       const { dates, mode } = splitExperienceDurationAndMode(exp.duration ?? "");
+      const rightLabel = exp.location?.trim() || mode || "";
       return `
       <div class="block">
         <div class="subheading-top">
           <span class="bold">${esc(exp.company)}</span>
-          <span class="right-normal">${esc(mode || "Remote")}</span>
+          ${rightLabel ? `<span class="right-normal">${esc(rightLabel)}</span>` : ""}
         </div>
         <div class="subheading-sub">
           <span class="italic">${esc(exp.role)}</span>
@@ -365,59 +368,62 @@ export function buildResumeHtml(
 ${localFontDirUrl ? "" : '<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/dreampulse/computer-modern-web-font@master/fonts.css" />'}
 <style>
   ${fontCss}
-  @page { size: A4; margin: 10mm 12mm 9.5mm 12mm; }
+  @page { size: A4; margin: 10mm 11.5mm 10mm 11.5mm; }
   * { box-sizing: border-box; }
   body {
     font-family: "CMU Serif Local", "Computer Modern Serif", "Latin Modern Roman", "CMU Serif", "Liberation Serif", "Times New Roman", Georgia, serif;
-    color: #000000;
-    font-size: 9.85pt;
-    line-height: 1.26;
+    color: #111111;
+    font-size: 9.55pt;
+    line-height: 1.28;
     margin: 0;
     padding: 0;
     -webkit-font-smoothing: antialiased;
     text-rendering: geometricPrecision;
   }
   a {
-    color: #000000;
+    color: #111111;
     display: inline-block;
     text-decoration: underline;
     text-underline-offset: 2px;
-    text-decoration-thickness: 0.65pt;
+    text-decoration-thickness: 0.6pt;
   }
   header {
     text-align: center;
-    margin-bottom: 6px;
+    margin-bottom: 8px;
   }
   h1.name {
-    font-size: 24pt;
+    font-size: 22.5pt;
     font-weight: 700;
-    margin: 0 0 3px 0;
-    letter-spacing: 0.1px;
-    line-height: 1.06;
+    margin: 0 0 4px 0;
+    letter-spacing: 0.2px;
+    line-height: 1.08;
   }
   .contact {
-    font-size: 9.2pt;
-    line-height: 1.24;
+    font-size: 8.5pt;
+    line-height: 1.25;
+    white-space: nowrap;
   }
   .contact .sep {
     margin: 0 3.5px;
+    color: #555555;
   }
   section {
     break-inside: avoid;
+    margin-top: 9.5px;
   }
   h2.section-title {
     font-variant: small-caps;
-    font-size: 11.4pt;
-    font-weight: 400;
-    letter-spacing: 0.4px;
-    border-bottom: 0.8pt solid #000000;
-    padding-bottom: 1.5px;
-    margin: 8.5px 0 4.5px 0;
-    line-height: 1.1;
+    font-size: 11.2pt;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    border-bottom: 0.85pt solid #111111;
+    padding-bottom: 1.8px;
+    margin: 0 0 5px 0;
+    line-height: 1.12;
   }
   .block {
-    margin-bottom: 5.5px;
-    padding-left: 8px;
+    margin-bottom: 6.5px;
+    padding-left: 6px;
   }
   .edu-block {
     margin-bottom: 0;
@@ -430,52 +436,54 @@ ${localFontDirUrl ? "" : '<link rel="stylesheet" href="https://cdn.jsdelivr.net/
     align-items: baseline;
     gap: 8px;
   }
-  .bold { font-weight: 700; font-size: 10pt; }
+  .bold { font-weight: 700; font-size: 9.8pt; }
   .italic, em { font-style: italic; }
   .subheading-sub {
-    font-size: 9.5pt;
+    font-size: 9.25pt;
     margin-top: 1px;
   }
   .right-normal {
     margin-left: auto;
     white-space: nowrap;
-    font-size: 9.8pt;
+    font-size: 9.2pt;
+    color: #222222;
   }
   .right-italic {
     margin-left: auto;
     white-space: nowrap;
     font-style: italic;
-    font-size: 9.4pt;
+    font-size: 9.15pt;
   }
   .proj-heading {
-    font-size: 9.6pt;
+    font-size: 9.55pt;
     margin-top: 1.5px;
   }
   .proj-heading .bar {
-    margin: 0 2px;
+    margin: 0 2.5px;
+    color: #555555;
   }
   .proj-link {
     margin-left: auto;
     white-space: nowrap;
-    font-size: 9.5pt;
+    font-size: 9.1pt;
   }
   ul {
-    margin: 2px 0 0 15px;
+    margin: 2.5px 0 0 15px;
     padding: 0;
   }
   li {
-    margin-bottom: 2px;
+    margin-bottom: 2.4px;
     text-align: left;
   }
   .skills-list,
   .achievements-list {
-    padding-left: 8px;
-    font-size: 9.6pt;
-    line-height: 1.3;
+    padding-left: 6px;
+    font-size: 9.4pt;
+    line-height: 1.34;
   }
   .skill-line,
   .ach-line {
-    margin-bottom: 2.2px;
+    margin-bottom: 2.8px;
   }
 </style>
 </head>
@@ -485,6 +493,8 @@ ${localFontDirUrl ? "" : '<link rel="stylesheet" href="https://cdn.jsdelivr.net/
     <div class="contact">${contactSegments.join('<span class="sep">|</span>')}</div>
   </header>
 
+  ${eduHtml ? `<section><h2 class="section-title">Education</h2>${eduHtml}</section>` : ""}
+
   ${expHtml ? `<section><h2 class="section-title">Experience</h2>${expHtml}</section>` : ""}
 
   ${projHtml ? `<section><h2 class="section-title">Projects</h2>${projHtml}</section>` : ""}
@@ -492,8 +502,6 @@ ${localFontDirUrl ? "" : '<link rel="stylesheet" href="https://cdn.jsdelivr.net/
   ${skillsHtml ? `<section><h2 class="section-title">Technical Skills</h2>${skillsHtml}</section>` : ""}
 
   ${achievementsHtml ? `<section><h2 class="section-title">Achievements</h2>${achievementsHtml}</section>` : ""}
-
-  ${eduHtml ? `<section><h2 class="section-title">Education</h2>${eduHtml}</section>` : ""}
 </body>
 </html>`;
 }

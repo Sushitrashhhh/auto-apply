@@ -12,6 +12,7 @@ const SECRET_KEYS = [
   "BRAVE_SEARCH_API_KEY",
   "PROOF_OF_WORK_URL",
   "OUTREACH_ENABLED",
+  "SENDER_BLOCK_COOLDOWN_HOURS",
 ] as const;
 
 function parseEnvBlock(raw: string): Record<string, string> {
