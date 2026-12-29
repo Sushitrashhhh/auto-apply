@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 import json
 import sys
 from typing import Any, Dict, List, Set, Tuple
@@ -178,6 +179,75 @@ def _enrich_worker(rec: StartupRecord, allow_search_website: bool) -> Tuple[Star
             allow_search_website=allow_search_website,
         )
     return enriched, local_logs
+
+
+def _build_source_health(
+    source_metrics: Dict[str, Any],
+    raw_records: List[StartupRecord],
+    run_timestamp: str,
+) -> Dict[str, Dict[str, Any]]:
+    health: Dict[str, Dict[str, Any]] = {}
+    source_hints = {
+        "linkedin_jobs": "linkedin.com",
+        "unstop_jobs": "unstop.com",
+        "gullyhire": "gullyhire",
+        "wellfound": "wellfound.com",
+        "careerlift": "carrerlift",
+        "internshala": "internshala.com",
+        "instahyre": "instahyre.com",
+        "devsunite": "devsunite.com",
+        "indianstartupnews": "indianstartupnews",
+        "startuptalky": "startuptalky",
+        "growthlist": "growthlist",
+        "useastra": "useastra",
+        "mantis": "mantis",
+        "fundingwatcher": "fundingwatcher",
+    }
+
+    for src, stat in source_metrics.items():
+        if not isinstance(stat, dict):
+            continue
+        hint = source_hints.get(src, src.replace("_", ""))
+        url_hint = str(stat.get("url") or "").lower()
+        seen_keys: Set[Tuple[str, str, str]] = set()
+        jobs_discovered = 0
+        duplicate_jobs = 0
+        latest_job_date: str | None = None
+
+        for rec in raw_records:
+            norm = normalize_company_name(rec.name)
+            for job in rec.openings:
+                j_src = (job.sourceUrl or "").lower()
+                j_url = (job.url or "").lower()
+                matched = (
+                    (hint and (hint in j_src or hint in j_url))
+                    or (url_hint and url_hint in j_src)
+                )
+                if not matched:
+                    continue
+                jobs_discovered += 1
+                key = (norm, job.title.strip().lower(), job.roleType.strip().lower())
+                if key in seen_keys:
+                    duplicate_jobs += 1
+                else:
+                    seen_keys.add(key)
+                if job.postedDate and (latest_job_date is None or job.postedDate > latest_job_date):
+                    latest_job_date = job.postedDate
+
+        failed_requests = int(stat.get("failed") or stat.get("errors") or 0)
+        unique_jobs = len(seen_keys)
+        health[src] = {
+            "lastRunAt": run_timestamp,
+            "status": stat.get("status")
+            or ("degraded" if failed_requests > 0 and unique_jobs == 0 else "ok"),
+            "jobsDiscovered": jobs_discovered,
+            "uniqueJobs": unique_jobs,
+            "duplicateJobs": duplicate_jobs,
+            "companiesExtracted": int(stat.get("extracted") or 0),
+            "failedRequests": failed_requests,
+            "lastSuccessfulJobDate": latest_job_date,
+        }
+    return health
 
 
 def main() -> None:
@@ -468,6 +538,11 @@ def main() -> None:
         1 for r in deduped if r.lastEnrichStatus in ("timeout", "ssl_error", "http_error")
     )
 
+    run_timestamp = datetime.now(timezone.utc).isoformat()
+    source_health = _build_source_health(source_metrics, raw_records, run_timestamp)
+    for src_name, src_stat in sorted(source_health.items()):
+        logs.append(f"[health] {json.dumps({'source': src_name, **src_stat}, ensure_ascii=False)}")
+
     summary_metrics = {
         "rawDiscovered": len(raw_records),
         "uniqueCompanies": len(deduped),
@@ -480,6 +555,7 @@ def main() -> None:
         "withHistoricalOrSignalHiring": historical_or_signal_jobs,
         "failedWebsiteChecks": failed_enrich,
         "perSource": source_metrics,
+        "sourceHealth": source_health,
     }
 
     payload = {

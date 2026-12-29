@@ -535,6 +535,12 @@ export async function executeScoutRun(rawParams: Partial<ScoutParams>) {
       }
     }
 
+    for (const line of output.logs) {
+      if (line.startsWith("[health] ")) {
+        console.log(line);
+      }
+    }
+
     const finalMetrics = {
       ...output.metrics,
       dbUpserted: upserted,
