@@ -318,9 +318,13 @@ async function main() {
       `Gmail outbound spam/burst block (answer/69585) detected at ${bounceState.latestSenderBlockAt ?? "recently"}. Pausing sends for cooldown (still syncing replies & queueing fresh jobs).`
     );
   }
-  const swept = await sweepAndDeprecateInvalidQueued();
-  if (swept > 0) {
-    console.log(`Proactively deprecated/skipped ${swept} invalid queued row(s) before discovery.`);
+  if (!DRY_RUN) {
+    const swept = await sweepAndDeprecateInvalidQueued();
+    if (swept > 0) {
+      console.log(`Proactively deprecated/skipped ${swept} invalid queued row(s) before discovery.`);
+    }
+  } else {
+    console.log("[DRY RUN] Skipping destructive queue sweep mutations.");
   }
 
   const profile = await prisma.masterProfile.findUnique({
@@ -793,15 +797,17 @@ async function main() {
   );
 
   // 3. Clean up any queued rows below MIN_MATCH_SCORE, then send top queued matches
-  const lowScoreSkipped = await prisma.outreachApplication.updateMany({
-    where: {
-      status: "queued",
-      matchScore: { lt: MIN_MATCH_SCORE },
-    },
-    data: { status: "skipped" },
-  });
-  if (lowScoreSkipped.count > 0) {
-    console.log(`Marked ${lowScoreSkipped.count} low-score (<${MIN_MATCH_SCORE}) queued row(s) as skipped.`);
+  if (!DRY_RUN) {
+    const lowScoreSkipped = await prisma.outreachApplication.updateMany({
+      where: {
+        status: "queued",
+        matchScore: { lt: MIN_MATCH_SCORE },
+      },
+      data: { status: "skipped" },
+    });
+    if (lowScoreSkipped.count > 0) {
+      console.log(`Marked ${lowScoreSkipped.count} low-score (<${MIN_MATCH_SCORE}) queued row(s) as skipped.`);
+    }
   }
 
   let sentCount = 0;
@@ -852,19 +858,14 @@ async function main() {
         !classifyViableOutreachEmail(app.targetEmail) ||
         !(await hasDeliverableMx(app.targetEmail))
       ) {
-        await prisma.outreachApplication.update({
-          where: { id: app.id },
-          data: { status: "skipped" },
-        });
-        continue;
-      }
-
-      if (DRY_RUN) {
-        console.log(
-          `[DRY RUN] Would send [p${getEmailPriorityRank(app.emailCategory, app.targetEmail)}${isFundedCold ? ",funded" : ""}] to ${app.targetEmail} (${app.emailCategory}) | ${app.companyName} - ${app.roleTitle} (${app.matchScore}%)`
-        );
-        runRemaining -= 1;
-        remaining -= 1;
+        if (DRY_RUN) {
+          console.log(`[DRY RUN] Would skip invalid row: ${app.targetEmail} | ${app.companyName} - ${app.roleTitle}`);
+        } else {
+          await prisma.outreachApplication.update({
+            where: { id: app.id },
+            data: { status: "skipped" },
+          });
+        }
         continue;
       }
 
@@ -874,6 +875,21 @@ async function main() {
         /[^a-zA-Z0-9._-]+/g,
         "_"
       );
+
+      if (DRY_RUN) {
+        const bodyPreview = app.coverBody.replace(/\s+/g, " ").trim().slice(0, 180);
+        console.log(
+          [
+            `[DRY RUN] Would send [p${getEmailPriorityRank(app.emailCategory, app.targetEmail)}${isFundedCold ? ",funded" : ""}] to ${app.targetEmail} (${app.emailCategory}) | ${app.companyName} - ${app.roleTitle} (${app.matchScore}%)`,
+            `  Subject: ${app.coverSubject}`,
+            `  Resume PDF: ${safeFile} (${pdfBuffer?.length ?? 0} bytes)`,
+            `  Body preview: ${bodyPreview}${app.coverBody.length > 180 ? "..." : ""}`,
+          ].join("\n")
+        );
+        runRemaining -= 1;
+        remaining -= 1;
+        continue;
+      }
 
       try {
         await sendOutreachEmail({
@@ -946,7 +962,10 @@ async function main() {
       ].join("\n");
 
       if (DRY_RUN) {
-        console.log(`[DRY RUN] Would follow up -> ${app.targetEmail} (${app.companyName})`);
+        const preview = followBody.replace(/\s+/g, " ").trim().slice(0, 140);
+        console.log(
+          `[DRY RUN] Would follow up -> ${app.targetEmail} (${app.companyName}) | Subject: ${followSubject} | Body: ${preview}...`
+        );
         dryRunFollowUps += 1;
         continue;
       }
