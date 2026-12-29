@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { loadDeprecatedEmails } from "@/lib/email-deprecation";
+import { isOutreachDryRun, isOutreachEnabled } from "@/lib/outreach-guard";
 import { prisma } from "@/lib/prisma";
 import {
   renderTailoredResumePdf,
@@ -11,6 +12,19 @@ const DAILY_SAFE_CAP = Math.min(Number(process.env.OUTREACH_DAILY_CAP ?? "20") |
 
 export async function POST(request: NextRequest) {
   try {
+    if (!isOutreachEnabled()) {
+      return Response.json(
+        { error: "Outbound emails are disabled by global kill switch (OUTREACH_ENABLED=false)." },
+        { status: 503 }
+      );
+    }
+    if (isOutreachDryRun()) {
+      return Response.json(
+        { error: "Outbound emails are disabled while OUTREACH_DRY_RUN=true." },
+        { status: 409 }
+      );
+    }
+
     const body = (await request.json().catch(() => ({}))) as { id?: string };
     if (!body.id) {
       return Response.json({ error: "Missing application id" }, { status: 400 });

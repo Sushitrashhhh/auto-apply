@@ -5,6 +5,11 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import nodemailer from "nodemailer";
 import { classifyViableOutreachEmail, hasDeliverableMx } from "@/lib/email-filter";
+import {
+  assertOutboundEmailAllowed,
+  isOutreachDryRun,
+  isOutreachEnabled,
+} from "@/lib/outreach-guard";
 import { resolvePythonExecutable } from "@/lib/python-env";
 import {
   buildResumeHtml,
@@ -82,6 +87,8 @@ export async function sendOutreachEmail(params: {
   pdfFilename?: string;
   pdfBuffer?: Buffer | null;
 }) {
+  assertOutboundEmailAllowed();
+
   const user = process.env.GMAIL_USER?.trim();
   const pass = process.env.GMAIL_APP_PASSWORD?.replace(/\s+/g, "").trim();
   if (!user || !pass) {
@@ -132,6 +139,10 @@ export async function sendSelfDigestEmail(params: {
   subject: string;
   text: string;
 }): Promise<void> {
+  if (!isOutreachEnabled() || isOutreachDryRun()) {
+    console.log("Skipping self-digest email (OUTREACH_ENABLED=false or OUTREACH_DRY_RUN=true).");
+    return;
+  }
   const user = process.env.GMAIL_USER?.trim();
   const pass = process.env.GMAIL_APP_PASSWORD?.replace(/\s+/g, "").trim();
   if (!user || !pass) return;

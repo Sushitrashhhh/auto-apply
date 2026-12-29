@@ -23,6 +23,7 @@ import {
   discoverDeepOutreachTargets,
   scoreAndTailorJob,
 } from "../src/lib/outreach-engine";
+import { isOutreachEnabled } from "../src/lib/outreach-guard";
 import { ensureDbConnected, prisma } from "../src/lib/prisma";
 import { getSearchApiUsage, hasSearchApiConfigured } from "../src/lib/search-api";
 import type { TailoredResumeData } from "../src/lib/resume-pdf";
@@ -309,6 +310,12 @@ async function main() {
   await ensureDbConnected();
   const knownDeprecated = await loadDeprecatedEmails();
   console.log(`Loaded ${knownDeprecated.size} permanently deprecated email(s) into primary blocklist.`);
+  const outreachEnabled = isOutreachEnabled();
+  if (!outreachEnabled) {
+    console.warn(
+      "Global email kill switch active (OUTREACH_ENABLED=false). Continuing sync/discovery/queueing, skipping all outbound emails and follow-ups."
+    );
+  }
   const bounceState = await syncGmailBounces();
   await syncGmailReplies();
   const senderCooldownActive =
@@ -756,7 +763,12 @@ async function main() {
     console.log(lines.join("\n"));
     // Disabled by default because sending 15-30 external job links via Gmail SMTP
     // trips/extends Google's outbound spam filter (69585). The list is already in stdout logs.
-    if (process.env.OUTREACH_SEND_SELF_DIGEST === "true" && !DRY_RUN && !senderCooldownActive) {
+    if (
+      process.env.OUTREACH_SEND_SELF_DIGEST === "true" &&
+      outreachEnabled &&
+      !DRY_RUN &&
+      !senderCooldownActive
+    ) {
       try {
         await sendSelfDigestEmail({
           subject: `[NCR Scout] Top ${prioritizedManual.length} Portal/Careers-Page Jobs to Apply Manually`,
@@ -811,7 +823,9 @@ async function main() {
   }
 
   let sentCount = 0;
-  if (senderCooldownActive) {
+  if (!outreachEnabled) {
+    console.log("Skipping new sends due to global kill switch (OUTREACH_ENABLED=false).");
+  } else if (senderCooldownActive) {
     console.log("Skipping new sends due to active Gmail 69585 cooldown.");
   } else if (runRemaining > 0) {
     const rawReady = await prisma.outreachApplication.findMany({
@@ -929,7 +943,9 @@ async function main() {
   console.log(`Weekday outreach completed. Sent ${sentCount} new applications.`);
 
   // 4. Send polite 4-day follow-ups using separate FOLLOWUP_DAILY_CAP / FOLLOWUP_PER_RUN_CAP
-  if (senderCooldownActive) {
+  if (!outreachEnabled) {
+    console.log("Skipping follow-ups due to global kill switch (OUTREACH_ENABLED=false).");
+  } else if (senderCooldownActive) {
     console.log("Skipping follow-ups due to active Gmail 69585 cooldown.");
   } else if (followUpRunRemaining > 0) {
     const dueFollowUps = await prisma.outreachApplication.findMany({

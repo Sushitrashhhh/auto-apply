@@ -11,6 +11,7 @@ const SECRET_KEYS = [
   "SERPER_API_KEY",
   "BRAVE_SEARCH_API_KEY",
   "PROOF_OF_WORK_URL",
+  "OUTREACH_ENABLED",
 ] as const;
 
 function parseEnvBlock(raw: string): Record<string, string> {
