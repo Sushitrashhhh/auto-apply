@@ -300,14 +300,15 @@ async function syncGmailReplies(): Promise<number> {
 
 async function main() {
   const ist = getIstClock();
-  if (!ist.isWeekday && process.env.FORCE_WEEKEND !== "true") {
+  const allowWeekends =
+    process.env.OUTREACH_ALLOW_WEEKENDS === "true" || process.env.FORCE_WEEKEND === "true";
+  if (!ist.isWeekday && !allowWeekends) {
     console.log("Skipping automated outreach on weekend (Mon-Fri IST schedule).");
     return;
   }
   if (
     (ist.hour < 8 || ist.hour >= 21) &&
-    process.env.FORCE_SEND_NOW !== "true" &&
-    process.env.FORCE_WEEKEND !== "true"
+    process.env.FORCE_SEND_NOW !== "true"
   ) {
     console.log(`Outside IST daytime window (current IST hour=${ist.hour}; allowed 08-20). Skipping.`);
     return;

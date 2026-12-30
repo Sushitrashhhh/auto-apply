@@ -2,8 +2,13 @@ name: NCR Daily Auto-Apply (8 AM IST)
 
 on:
   schedule:
-    # Runs once daily at 08:00 AM IST (02:30 UTC), every day (Mon-Sun)
-    - cron: "30 2 * * *"
+    # Off-peak daily morning slots (08:07 AM & 09:17 AM IST, Mon-Sun) to avoid :00/:30 cron drops
+    - cron: "37 2 * * *"
+    - cron: "47 3 * * *"
+  workflow_run:
+    # Backup trigger after live job sync; auto-apply enforces 08:00-20:59 IST & daily cap of 8
+    workflows: ["NCR Live Jobs Pulse"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       daily_cap:
@@ -90,6 +95,6 @@ jobs:
           OUTREACH_FUNDED_COLD_RESERVE: "3"
           SENDER_BLOCK_COOLDOWN_HOURS: "6"
           OUTREACH_DRY_RUN: ${{ inputs.dry_run || 'false' }}
-          FORCE_WEEKEND: ${{ inputs.force_weekend || 'true' }}
+          OUTREACH_ALLOW_WEEKENDS: ${{ inputs.force_weekend || 'true' }}
           FORCE_SEND_NOW: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
         run: npx --yes tsx scripts/auto-apply-weekday.ts
