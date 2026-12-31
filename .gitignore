@@ -44,3 +44,7 @@ next-env.d.ts
 collector/.venv/
 collector/__pycache__/
 **/__pycache__/
+
+# generated tailored LaTeX resumes & local master template (contains personal contact info)
+generated_resumes/
+templates/master_resume.tex

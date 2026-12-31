@@ -20,6 +20,11 @@ import {
   sendSelfDigestEmail,
 } from "../src/lib/gmail-sender";
 import {
+  buildBatchConfirmationEmail,
+  getEmailPriorityRank,
+  resolveBatchSlotForIstHour,
+} from "../src/lib/outreach-batches";
+import {
   buildOutreachDedupIndex,
   checkDuplicateOutreach,
   registerOutreachInDedupIndex,
@@ -30,6 +35,7 @@ import {
 } from "../src/lib/outreach-engine";
 import { isOutreachEnabled } from "../src/lib/outreach-guard";
 import { ensureDbConnected, prisma } from "../src/lib/prisma";
+import { buildResumeTex } from "../src/lib/resume-tex";
 import { validateTailoredResume } from "../src/lib/resume-validator";
 import { getSearchApiUsage, hasSearchApiConfigured } from "../src/lib/search-api";
 import type { TailoredResumeData } from "../src/lib/resume-pdf";
@@ -46,18 +52,20 @@ import {
   resolveAndSaveStartupWebsite,
 } from "../src/lib/website-resolver";
 
-const DAILY_CAP = Math.min(Number(process.env.OUTREACH_DAILY_CAP ?? "15") || 15, 30);
-const PER_RUN_CAP = Math.min(Math.max(Number(process.env.OUTREACH_PER_RUN_CAP ?? "5") || 5, 1), 15);
-const FOLLOWUP_DAILY_CAP = Math.min(Number(process.env.OUTREACH_FOLLOWUP_DAILY_CAP ?? "8") || 8, 15);
+const DAILY_CAP = Math.min(Number(process.env.OUTREACH_DAILY_CAP ?? "9") || 9, 30);
+const PER_RUN_CAP = Math.min(Math.max(Number(process.env.OUTREACH_PER_RUN_CAP ?? "3") || 3, 1), 15);
+const FOLLOWUP_DAILY_CAP = Math.min(Number(process.env.OUTREACH_FOLLOWUP_DAILY_CAP ?? "3") || 3, 15);
 const FOLLOWUP_PER_RUN_CAP = Math.min(
-  Math.max(Number(process.env.OUTREACH_FOLLOWUP_PER_RUN_CAP ?? "4") || 4, 1),
+  Math.max(Number(process.env.OUTREACH_FOLLOWUP_PER_RUN_CAP ?? "1") || 1, 1),
   10
 );
-const SEND_DELAY_MIN_SEC = Math.max(Number(process.env.OUTREACH_SEND_DELAY_MIN_SEC ?? "60") || 60, 15);
+const SEND_DELAY_MIN_SEC = Math.max(Number(process.env.OUTREACH_SEND_DELAY_MIN_SEC ?? "120") || 120, 15);
 const SEND_DELAY_MAX_SEC = Math.max(
-  Number(process.env.OUTREACH_SEND_DELAY_MAX_SEC ?? "120") || 120,
+  Number(process.env.OUTREACH_SEND_DELAY_MAX_SEC ?? "180") || 180,
   SEND_DELAY_MIN_SEC
 );
+const SEND_CONFIRMATION = process.env.OUTREACH_SEND_CONFIRMATION !== "false";
+const SAVE_TEX = process.env.OUTREACH_SAVE_TEX !== "false";
 const FUNDED_COLD_RESERVE = Math.min(
   Math.max(Number(process.env.OUTREACH_FUNDED_COLD_RESERVE ?? "5") || 0, 0),
   10
@@ -89,23 +97,6 @@ const GENERIC_MAIL_DOMAINS = new Set([
   "proton.me",
   "protonmail.com",
 ]);
-const FOUNDER_LOCALS = new Set([
-  "founders",
-  "founder",
-  "cofounder",
-  "cto",
-  "ceo",
-  "coo",
-]);
-const TEAM_LOCALS = new Set(["team", "hey", "hi", "hello"]);
-
-function getEmailPriorityRank(emailCategory: string, email: string): number {
-  if (emailCategory === "hiring_hr") return 1;
-  const local = (email.split("@", 1)[0] ?? "").trim().toLowerCase();
-  if (FOUNDER_LOCALS.has(local)) return 2;
-  if (TEAM_LOCALS.has(local)) return 3;
-  return 4;
-}
 
 const MIN_MATCH_SCORE = Number(process.env.OUTREACH_MIN_SCORE ?? "70") || 70;
 const MAX_JOB_AGE_HOURS = Number(process.env.OUTREACH_MAX_AGE_HOURS ?? "72") || 72;
@@ -314,7 +305,29 @@ async function main() {
     return;
   }
 
+  const istSlot = resolveBatchSlotForIstHour(ist.hour);
+  const batchLabel =
+    process.env.FORCE_SEND_NOW === "true" && !istSlot ? "batch_manual" : (istSlot ?? "batch_manual");
+  const dateIst = new Date(Date.now() + IST_OFFSET_MS).toISOString().slice(0, 10);
+
   await ensureDbConnected();
+  if (!DRY_RUN && process.env.FORCE_SEND_NOW !== "true" && istSlot) {
+    const alreadyRanSlot = await prisma.scoutRun.findFirst({
+      where: {
+        sources: { has: "outreach_batch" },
+        query: istSlot,
+        status: "completed",
+        startedAt: { gte: ist.startOfDayUtc },
+      },
+      select: { id: true, startedAt: true },
+    });
+    if (alreadyRanSlot) {
+      console.log(
+        `Batch slot ${istSlot} already completed today (${alreadyRanSlot.startedAt.toISOString()}). Skipping duplicate run.`
+      );
+      return;
+    }
+  }
   const knownDeprecated = await loadDeprecatedEmails();
   console.log(`Loaded ${knownDeprecated.size} permanently deprecated email(s) into primary blocklist.`);
   const outreachEnabled = isOutreachEnabled();
@@ -881,6 +894,17 @@ async function main() {
   }
 
   let sentCount = 0;
+  let followUpsSent = 0;
+  const sentRecipients: Array<{
+    companyName: string;
+    roleTitle: string;
+    targetEmail: string;
+    emailCategory: string;
+    matchScore: number;
+    pdfAttached: boolean;
+  }> = [];
+  const failedRecipients: Array<{ companyName: string; targetEmail: string; error: string }> = [];
+  const batchRunStartedAt = new Date();
   if (!outreachEnabled) {
     console.log("Skipping new sends due to global kill switch (OUTREACH_ENABLED=false).");
   } else if (senderCooldownActive) {
@@ -895,7 +919,7 @@ async function main() {
       take: Math.max(runRemaining * 6, 150),
     });
 
-    // Prioritize hiring_hr -> founders/cto/ceo -> team/hello -> generic contact, then matchScore DESC
+    // Prioritize founders/cto/ceo -> hiring_hr -> team/hello -> generic contact, then matchScore DESC
     const rankCompare = (a: (typeof rawReady)[number], b: (typeof rawReady)[number]) =>
       getEmailPriorityRank(a.emailCategory, a.targetEmail) -
         getEmailPriorityRank(b.emailCategory, b.targetEmail) ||
@@ -949,10 +973,24 @@ async function main() {
         );
       }
       const { pdfBuffer } = await renderTailoredResumePdf(profile, resumeCheck.sanitized);
-      const safeFile = `${profile.fullName}_${app.companyName}_Resume.pdf`.replace(
+      const safeStem = `${profile.fullName}_${app.companyName}_Resume`.replace(
         /[^a-zA-Z0-9._-]+/g,
         "_"
       );
+      const safeFile = `${safeStem}.pdf`;
+      if (SAVE_TEX) {
+        try {
+          const outDir = path.resolve("generated_resumes");
+          fs.mkdirSync(outDir, { recursive: true });
+          fs.writeFileSync(
+            path.join(outDir, `${safeStem}.tex`),
+            buildResumeTex(profile, resumeCheck.sanitized),
+            "utf-8"
+          );
+        } catch (texErr) {
+          console.warn("Could not save .tex copy:", texErr instanceof Error ? texErr.message : texErr);
+        }
+      }
 
       if (DRY_RUN) {
         const bodyPreview = app.coverBody.replace(/\s+/g, " ").trim().slice(0, 180);
@@ -990,13 +1028,26 @@ async function main() {
         sentCount += 1;
         remaining -= 1;
         runRemaining -= 1;
-        console.log(`Sent [${sentCount}] -> ${app.targetEmail} (${app.companyName})`);
+        sentRecipients.push({
+          companyName: app.companyName,
+          roleTitle: app.roleTitle,
+          targetEmail: app.targetEmail,
+          emailCategory: app.emailCategory,
+          matchScore: app.matchScore,
+          pdfAttached: Boolean(pdfBuffer),
+        });
+        console.log(`Sent [${sentCount}] (${batchLabel}) -> ${app.targetEmail} (${app.companyName})`);
         if (runRemaining > 0) {
           const delayMs = nextSendDelayMs();
           console.log(`Waiting ${Math.round(delayMs / 1000)}s before next send...`);
           await new Promise((r) => setTimeout(r, delayMs));
         }
       } catch (err) {
+        failedRecipients.push({
+          companyName: app.companyName,
+          targetEmail: app.targetEmail,
+          error: err instanceof Error ? err.message.slice(0, 160) : String(err).slice(0, 160),
+        });
         console.error(`Failed sending to ${app.targetEmail}:`, err);
       }
     }
@@ -1004,7 +1055,7 @@ async function main() {
     console.log(remaining <= 0 ? "Daily new-application cap reached." : "Per-run new-application cap reached.");
   }
 
-  console.log(`Weekday outreach completed. Sent ${sentCount} new applications.`);
+  console.log(`Batch ${batchLabel} completed. Sent ${sentCount} new applications.`);
 
   // 4. Send polite 4-day follow-ups using separate FOLLOWUP_DAILY_CAP / FOLLOWUP_PER_RUN_CAP
   if (!outreachEnabled) {
@@ -1021,7 +1072,6 @@ async function main() {
       take: Math.max(followUpRunRemaining * 4, 32),
     });
 
-    let followUpsSent = 0;
     let dryRunFollowUps = 0;
     for (const app of dueFollowUps) {
       if (followUpRunRemaining <= 0 || dryRunFollowUps >= followUpRunRemaining) break;
@@ -1077,6 +1127,58 @@ async function main() {
     console.log(`Sent ${followUpsSent} follow-ups.`);
   } else {
     console.log(followUpRemaining <= 0 ? "Daily follow-up cap reached." : "Per-run follow-up cap reached.");
+  }
+
+  // 5. Record every live batch in ScoutRun (zero schema migration) and email zero-URL confirmation receipt
+  if (!DRY_RUN) {
+    const [totalSent, totalQueued, totalReplied] = await Promise.all([
+      prisma.outreachApplication.count({ where: { status: { in: ["sent", "replied"] } } }),
+      prisma.outreachApplication.count({ where: { status: "queued" } }),
+      prisma.outreachApplication.count({ where: { status: "replied" } }),
+    ]);
+
+    if (outreachEnabled && !senderCooldownActive && (sentCount > 0 || followUpsSent > 0)) {
+      await prisma.scoutRun.create({
+        data: {
+          sources: ["outreach_batch"],
+          cities: [],
+          query: batchLabel,
+          status: "completed",
+          itemsDiscovered: sentCount + followUpsSent,
+          itemsUpserted: sentCount,
+          metrics: {
+            batchLabel,
+            dateIst,
+            sentRecipients,
+            failedRecipients,
+            followUpsSent,
+            founderTargets: sentRecipients.filter((r) => getEmailPriorityRank(r.emailCategory, r.targetEmail) === 1).length,
+            hiringTargets: sentRecipients.filter((r) => r.emailCategory === "hiring_hr").length,
+            totals: { sent: totalSent, queued: totalQueued, replied: totalReplied },
+          } as Prisma.InputJsonValue,
+          startedAt: batchRunStartedAt,
+          finishedAt: new Date(),
+        },
+      });
+      console.log(`Recorded batch ${batchLabel} in ScoutRun (${sentCount} sent, ${followUpsSent} follow-ups).`);
+    }
+
+    if (SEND_CONFIRMATION && outreachEnabled && !senderCooldownActive && sentCount > 0) {
+      const receipt = buildBatchConfirmationEmail({
+        batchLabel,
+        dateIst,
+        sentItems: sentRecipients,
+        followUpsSent,
+        failedCount: failedRecipients.length,
+        totals: { sent: totalSent, queued: totalQueued, replied: totalReplied },
+      });
+      try {
+        await sendSelfDigestEmail(receipt);
+        console.log(`Sent plain-text batch confirmation to ${profile.email}.`);
+      } catch (err) {
+        console.warn("Batch confirmation email failed:", err instanceof Error ? err.message : err);
+      }
+    }
   }
 }
 

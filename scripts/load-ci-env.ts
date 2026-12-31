@@ -13,6 +13,7 @@ const SECRET_KEYS = [
   "PROOF_OF_WORK_URL",
   "OUTREACH_ENABLED",
   "SENDER_BLOCK_COOLDOWN_HOURS",
+  "OUTREACH_SEND_CONFIRMATION",
 ] as const;
 
 function parseEnvBlock(raw: string): Record<string, string> {

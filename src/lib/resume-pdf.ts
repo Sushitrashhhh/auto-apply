@@ -43,14 +43,14 @@ function esc(str: string | null | undefined): string {
     .replace(/"/g, "&quot;");
 }
 
-function stripProtocolForDisplay(url: string): string {
+export function stripProtocolForDisplay(url: string): string {
   return url
     .trim()
     .replace(/^https?:\/\/(?:www\.)?/i, "")
     .replace(/\/+$/, "");
 }
 
-function normalizeHref(url: string): string {
+export function normalizeHref(url: string): string {
   const trimmed = url.trim();
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
   return `https://${trimmed}`;
@@ -74,7 +74,7 @@ function formatRichBullet(text: string): string {
     .join("");
 }
 
-function splitExperienceDurationAndMode(duration: string): {
+export function splitExperienceDurationAndMode(duration: string): {
   mode: string;
   dates: string;
 } {
@@ -85,7 +85,7 @@ function splitExperienceDurationAndMode(duration: string): {
   return { dates: duration.trim(), mode: "" };
 }
 
-function parseCategorizedSkillsFromRaw(
+export function parseCategorizedSkillsFromRaw(
   rawResumeText: string | null | undefined,
   orderedSkills: string[]
 ): Array<{ category: string; items: string[] }> {
@@ -120,7 +120,7 @@ function parseCategorizedSkillsFromRaw(
   return categories;
 }
 
-function parseAchievementsFromRaw(
+export function parseAchievementsFromRaw(
   rawResumeText: string | null | undefined
 ): Array<{ title: string; detail: string }> {
   const raw = rawResumeText ?? "";
@@ -143,7 +143,7 @@ function parseAchievementsFromRaw(
   return items;
 }
 
-function parseEducation(
+export function parseEducation(
   education: string | null | undefined,
   locationFallback: string
 ): { school: string; schoolLocation: string; degree: string; dates: string } | null {
@@ -177,7 +177,7 @@ function parseEducation(
   return { school: withoutDates, schoolLocation: locationFallback, degree: "", dates };
 }
 
-function coerceExperienceList(val: unknown): ResumeExperience[] {
+export function coerceExperienceList(val: unknown): ResumeExperience[] {
   if (!Array.isArray(val)) return [];
   return val
     .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
@@ -191,7 +191,7 @@ function coerceExperienceList(val: unknown): ResumeExperience[] {
     .filter((e) => e.role || e.company);
 }
 
-function coerceProjectList(val: unknown): ResumeProject[] {
+export function coerceProjectList(val: unknown): ResumeProject[] {
   if (!Array.isArray(val)) return [];
   return val
     .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))

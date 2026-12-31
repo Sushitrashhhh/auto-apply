@@ -1,13 +1,13 @@
-name: NCR Daily Auto-Apply (8 AM IST)
+name: NCR Daily Auto-Apply (8/10/12 IST)
 
 on:
   schedule:
-    # Off-peak daily morning slots (08:07, 09:17, 10:47 AM IST, Mon-Sun) to survive GitHub cron drops
+    # 3 daily off-peak IST batches: ~08:07 AM, 10:07 AM, 12:07 PM IST (Mon-Sun)
     - cron: "37 2 * * *"
-    - cron: "47 3 * * *"
-    - cron: "17 5 * * *"
+    - cron: "37 4 * * *"
+    - cron: "37 6 * * *"
   workflow_run:
-    # Backup trigger after either job sync or daily scout refresh; daily cap of 8 prevents double-sending
+    # Backup trigger after job sync or daily scout refresh; 1 batch per slot & 9/day cap prevent duplicates
     workflows: ["NCR Live Jobs Pulse", "NCR Startup Scout Refresh"]
     types: [completed]
   workflow_dispatch:
@@ -15,7 +15,7 @@ on:
       daily_cap:
         description: "Max emails to send per day (1-30)"
         required: false
-        default: "8"
+        default: "9"
       dry_run:
         description: "Set true to test matching without sending emails"
         required: false
@@ -87,14 +87,16 @@ jobs:
 
       - name: Run Daily Tailored Outreach & Follow-ups
         env:
-          OUTREACH_DAILY_CAP: ${{ inputs.daily_cap || '8' }}
-          OUTREACH_PER_RUN_CAP: "8"
-          OUTREACH_FOLLOWUP_DAILY_CAP: "4"
-          OUTREACH_FOLLOWUP_PER_RUN_CAP: "4"
-          OUTREACH_SEND_DELAY_MIN_SEC: "90"
-          OUTREACH_SEND_DELAY_MAX_SEC: "150"
+          OUTREACH_DAILY_CAP: ${{ inputs.daily_cap || '9' }}
+          OUTREACH_PER_RUN_CAP: "3"
+          OUTREACH_FOLLOWUP_DAILY_CAP: "3"
+          OUTREACH_FOLLOWUP_PER_RUN_CAP: "1"
+          OUTREACH_SEND_DELAY_MIN_SEC: "120"
+          OUTREACH_SEND_DELAY_MAX_SEC: "180"
           OUTREACH_FUNDED_COLD_RESERVE: "3"
           SENDER_BLOCK_COOLDOWN_HOURS: "6"
+          OUTREACH_SEND_CONFIRMATION: "true"
+          OUTREACH_SAVE_TEX: "false"
           OUTREACH_DRY_RUN: ${{ inputs.dry_run || 'false' }}
           OUTREACH_ALLOW_WEEKENDS: ${{ inputs.force_weekend || 'true' }}
           FORCE_SEND_NOW: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}

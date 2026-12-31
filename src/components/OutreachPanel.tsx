@@ -894,6 +894,15 @@ export function OutreachPanel({ selectedCity }: { selectedCity: string }) {
                   Download Tailored PDF
                 </a>
                 <a
+                  href={`/api/outreach/pdf?id=${encodeURIComponent(selected.id)}&format=tex`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  <FileDown className="h-3.5 w-3.5" />
+                  Download .tex
+                </a>
+                <a
                   href={buildGmailComposeUrl()}
                   target="_blank"
                   rel="noopener noreferrer"
