@@ -750,7 +750,7 @@ async function callLlmTailor(
         contents: [{ role: "user", parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
         generationConfig: { responseMimeType: "application/json", temperature: 0.25 },
       });
-      for (let attempt = 1; attempt <= 2; attempt++) {
+      for (let attempt = 1; attempt <= 3; attempt++) {
         const resp = await fetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -763,10 +763,10 @@ async function callLlmTailor(
         }
         const retryable = resp.status === 429 || resp.status >= 500;
         console.warn(
-          `Gemini tailor attempt ${attempt}/2 failed (${resp.status}) for ${job.companyName} - ${job.roleTitle}`
+          `Gemini tailor attempt ${attempt}/3 failed (${resp.status}) for ${job.companyName} - ${job.roleTitle}`
         );
-        if (!retryable || attempt === 2) break;
-        await new Promise((r) => setTimeout(r, 2500 * attempt));
+        if (!retryable || attempt === 3) break;
+        await new Promise((r) => setTimeout(r, attempt === 1 ? 2000 : 4500));
       }
     } else if (openaiKey) {
       const resp = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -816,8 +816,8 @@ async function callLlmTailor(
       const orig = projectByName.get(key);
       mergedProjects.push({
         ...p,
-        link: p.link || orig?.link,
-        tech: p.tech || orig?.tech,
+        link: orig?.link,
+        tech: orig?.tech ?? p.tech,
         bullets: p.bullets.length > 0 ? p.bullets : (orig?.bullets ?? []),
       });
       if (mergedProjects.length >= 3) break;
@@ -858,6 +858,10 @@ async function callLlmTailor(
       body
         .replace(/^(Hi[^,\n]{0,50},|Hello[^,\n]{0,50},)\s+(?!\n)/i, "$1\n\n")
         .replace(/\s+(Best,|Thanks,|Regards,)\s*/i, "\n\n$1\n")
+        .replace(
+          /(\n(?:Best,|Thanks,|Regards,)\n[^\n]+?)\s+([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,})/i,
+          "$1\n$2"
+        )
         .trim();
 
     return {
@@ -869,7 +873,11 @@ async function callLlmTailor(
       referralSubject: (parsed.referralSubject || fallback.referralSubject).replace(/\s*[—–]\s*/g, " - "),
       referralBody: normalizeBody(parsed.referralBody || fallback.referralBody),
     };
-  } catch {
+  } catch (err) {
+    console.warn(
+      `LLM tailor error for ${job.companyName} - ${job.roleTitle}:`,
+      err instanceof Error ? err.message : err
+    );
     return null;
   }
 }

@@ -7,6 +7,7 @@ import {
   sendOutreachEmail,
 } from "@/lib/gmail-sender";
 import type { TailoredResumeData } from "@/lib/resume-pdf";
+import { validateTailoredResume } from "@/lib/resume-validator";
 
 const DAILY_SAFE_CAP = Math.min(Number(process.env.OUTREACH_DAILY_CAP ?? "20") || 20, 30);
 
@@ -56,7 +57,8 @@ export async function POST(request: NextRequest) {
 
     await loadDeprecatedEmails();
 
-    const tailored = app.tailoredResumeJson as unknown as TailoredResumeData;
+    const rawTailored = app.tailoredResumeJson as unknown as TailoredResumeData;
+    const tailored = validateTailoredResume(profile, rawTailored).sanitized;
     const { pdfBuffer } = await renderTailoredResumePdf(profile, tailored);
     const safeFile = `${profile.fullName}_${app.companyName}_Resume.pdf`.replace(
       /[^a-zA-Z0-9._-]+/g,

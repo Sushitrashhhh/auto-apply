@@ -585,7 +585,7 @@ export async function executeScoutRun(rawParams: Partial<ScoutParams>) {
   } finally {
     for (const p of [skipFile, outFile]) {
       try {
-        if (fs.existsSync(p)) fs.unlinkSync(p);
+        if (fs.existsSync(/*turbopackIgnore: true*/ p)) fs.unlinkSync(p);
       } catch {
         // ignore cleanup errors
       }
