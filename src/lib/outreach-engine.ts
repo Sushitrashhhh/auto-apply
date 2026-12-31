@@ -415,7 +415,7 @@ async function fetchJobSnippet(jobUrl: string | null): Promise<string> {
   if (!jobUrl) return "";
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
+    const timer = setTimeout(() => controller.abort(), 5000);
     const res = await fetch(jobUrl, {
       signal: controller.signal,
       headers: {
@@ -426,16 +426,66 @@ async function fetchJobSnippet(jobUrl: string | null): Promise<string> {
     clearTimeout(timer);
     if (!res.ok) return "";
     const html = await res.text();
-    const text = html
+    const parts: string[] = [];
+
+    // Prefer structured JobPosting JSON-LD description when present (LinkedIn, Wellfound, Unstop, etc.)
+    const ldMatches = html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
+    for (const m of ldMatches) {
+      try {
+        const parsed = JSON.parse(m[1].trim()) as Record<string, unknown> | Array<Record<string, unknown>>;
+        const items = Array.isArray(parsed) ? parsed : [parsed];
+        for (const item of items) {
+          const desc = typeof item?.description === "string" ? item.description : "";
+          const skills = typeof item?.skills === "string" ? item.skills : "";
+          if (desc) parts.push(desc);
+          if (skills) parts.push(`Required skills: ${skills}`);
+        }
+      } catch {
+        // ignore malformed ld+json blocks
+      }
+    }
+
+    const metaDesc = html.match(
+      /<meta[^>]+(?:name|property)=["'](?:description|og:description)["'][^>]+content=["']([^"']{40,})["']/i
+    )?.[1];
+    if (metaDesc) parts.push(metaDesc);
+
+    const bodyText = html
       .replace(/<script[\s\S]*?<\/script>/gi, " ")
       .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ");
+    parts.push(bodyText);
+
+    return parts
+      .join(" ")
       .replace(/<[^>]+>/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&nbsp;/g, " ")
       .replace(/\s+/g, " ")
-      .trim();
-    return text.slice(0, 2200);
+      .trim()
+      .slice(0, 3500);
   } catch {
     return "";
   }
+}
+
+function orderBulletsByJd(bullets: string[], jdWords: Set<string>): string[] {
+  if (bullets.length <= 1 || jdWords.size === 0) return bullets;
+  return [...bullets]
+    .map((b, idx) => {
+      const words = b.toLowerCase().match(/[a-z0-9+#.]{2,}/g) ?? [];
+      let overlap = 0;
+      for (const w of words) {
+        if (jdWords.has(w)) overlap += 1;
+      }
+      return { b, overlap, idx };
+    })
+    .sort((a, b) => b.overlap - a.overlap || a.idx - b.idx)
+    .map((x) => x.b);
 }
 
 function deterministicTailor(
@@ -462,6 +512,9 @@ function deterministicTailor(
     ...skillScores.filter((s) => !s.hit).map((s) => s.skill),
   ];
 
+  const jdWords = new Set(
+    (jdBlob.match(/[a-z0-9+#.]{2,}/g) ?? []).filter((w) => w.length >= 2)
+  );
   const scoredProjects = projects
     .map((proj) => {
       const pBlob = `${proj.name} ${proj.tech ?? ""} ${proj.bullets.join(" ")}`.toLowerCase();
@@ -469,14 +522,25 @@ function deterministicTailor(
       for (const s of matchedSkills) {
         if (pBlob.includes(s.toLowerCase())) hits += 2;
       }
-      if (job.roleType === "backend" && /api|backend|node|python|postgres|redis|go|sql|kafka/.test(pBlob)) hits += 2;
-      if ((job.roleType === "ai_ml" || /\b(ai|ml|data|analytics|llm|genai)\b/i.test(jdBlob)) && /ai|llm|ml|rag|agent|python|vector|gemini|analytics|data|automation/.test(pBlob)) hits += 3;
-      if (job.roleType === "fullstack" && /react|next|full|typescript|node|postgres/.test(pBlob)) hits += 2;
-      return { proj, hits };
+      if (job.roleType === "backend" && /api|backend|fastapi|node|python|postgres|sql|docker|cache|rate limiter/.test(pBlob)) hits += 3;
+      if ((job.roleType === "ai_ml" || /\b(ai|ml|data|analytics|llm|genai|nlp|agent|rag|evaluation)\b/i.test(jdBlob)) && /ai|llm|ml|rag|agent|python|vector|gemini|token|semantic|embedding|compression|routing|eval|pypi/.test(pBlob)) hits += 3;
+      if (/\b(token|compression|memory|context|nlp|embedding|semantic|vector|cosine|pypi|open[- ]source|mlops|llmops|optimization|latency|python)\b/i.test(jdBlob) && /compression|token|semantic|pypi|tiktoken|sentencetransformers|networkx/.test(pBlob)) hits += 5;
+      if (/\b(rag|retrieval|document|pdf|search|citation|legal|compliance|offline|fuzzy)\b/i.test(jdBlob) && /rag|pdf|citation|pymupdf|rapidfuzz|compliance/.test(pBlob)) hits += 5;
+      if (/\b(eval|evaluation|benchmark|router|routing|prompt|reliability|guardrail|cost|token|fireworks)\b/i.test(jdBlob) && /router|routing|eval|prompt|max_tokens|token/.test(pBlob)) hits += 5;
+      if (/\b(fullstack|full[- ]stack|frontend|react|next\.?js|typescript|sse|stream|sandbox|docker|node|web|agent)\b/i.test(jdBlob) && /react|sse|sandbox|docker|e2b|control plane|harness/.test(pBlob)) hits += 4;
+      if (job.roleType === "fullstack" && /react|next|full|typescript|node|postgres|docker/.test(pBlob)) hits += 2;
+      return {
+        proj: { ...proj, bullets: orderBulletsByJd(proj.bullets, jdWords) },
+        hits,
+      };
     })
     .sort((a, b) => b.hits - a.hits);
 
   const selectedProjects = scoredProjects.slice(0, 3).map((x) => x.proj);
+  const tailoredExperience = experience.map((exp) => ({
+    ...exp,
+    bullets: orderBulletsByJd(exp.bullets, jdWords),
+  }));
   const topProj = selectedProjects[0];
 
   let score = 55;
@@ -594,7 +658,7 @@ function deterministicTailor(
       summary: tailoredSummary,
       skills: orderedSkills,
       projects: selectedProjects,
-      experience,
+      experience: tailoredExperience,
     },
     coverSubject,
     coverBody,
@@ -623,8 +687,8 @@ async function callLlmTailor(
     "STRICT TRUTHFULNESS RULES:",
     "1. NEVER invent employers, degrees, metrics, or skills not present in MASTER PROFILE.",
     "2. Only reorder skills from MASTER PROFILE so JD-matching ones come first.",
-    "3. Keep ALL experience entries from MASTER PROFILE verbatim or lightly aligned (NEVER omit experience).",
-    "4. Select ALL 3 projects from MASTER PROFILE ordered by JD relevance (preserve project links and keep all 3 bullets per project); lightly polish bullet wording to mirror JD terminology without fabricating facts.",
+    "3. Keep ALL experience entries from MASTER PROFILE with exact company, role, duration, and location (NEVER omit or alter dates); you may reorder bullets inside an experience entry so the most JD-relevant bullet comes first.",
+    "4. Pick the 3 MOST relevant projects from MASTER PROFILE for THIS specific JD (MASTER PROFILE may have 4+ projects; do NOT blindly drop a strong match — e.g. include CompactPy for LLM/ML/NLP/Python/token-optimization/open-source roles, AI Coding Agent Harness for full-stack/React/Docker/agent/SSE roles, Hybrid Token-Efficient Routing Agent for backend/eval/routing/cost-optimization/AI roles, and IP-SAKTI Sahayak for RAG/search/document-AI/compliance/Python roles). Order the 3 selected projects and their bullets most-relevant first. Keep every fact, metric, and project link exact (never invent URLs).",
     "5. Write BOTH emails so they sound like a real CS student emailing a busy engineer/recruiter (NOT AI-generated):",
     "   - Keep each email to 3-4 short, plain sentences (60-90 words total), no fluff, no bullet lists, no em-dashes (use normal hyphens or commas).",
     "   - Subject format: '<Role Title> - <Candidate Full Name>' (no 'Application:' spam prefix, no em-dash).",
@@ -640,8 +704,8 @@ async function callLlmTailor(
     '    "targetTitle": string,',
     '    "summary": string,',
     '    "skills": string[],',
-    '    "projects": [{ "name": string, "tech": string, "link": string, "bullets": string[] }],',
-    '    "experience": [{ "role": string, "company": string, "duration": string, "bullets": string[] }]',
+    '    "projects": [{ "name": string, "tech": string, "bullets": string[] }],',
+    '    "experience": [{ "role": string, "company": string, "duration": string, "location": string, "bullets": string[] }]',
     "  },",
     '  "coverSubject": string,',
     '  "coverBody": string,',
