@@ -307,10 +307,10 @@ async function main() {
     return;
   }
   if (
-    (ist.hour < 8 || ist.hour >= 21) &&
+    (ist.hour < 7 || ist.hour >= 21) &&
     process.env.FORCE_SEND_NOW !== "true"
   ) {
-    console.log(`Outside IST daytime window (current IST hour=${ist.hour}; allowed 08-20). Skipping.`);
+    console.log(`Outside IST daytime window (current IST hour=${ist.hour}; allowed 07-20). Skipping.`);
     return;
   }
 

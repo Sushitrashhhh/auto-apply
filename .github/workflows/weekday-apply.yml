@@ -2,12 +2,13 @@ name: NCR Daily Auto-Apply (8 AM IST)
 
 on:
   schedule:
-    # Off-peak daily morning slots (08:07 AM & 09:17 AM IST, Mon-Sun) to avoid :00/:30 cron drops
+    # Off-peak daily morning slots (08:07, 09:17, 10:47 AM IST, Mon-Sun) to survive GitHub cron drops
     - cron: "37 2 * * *"
     - cron: "47 3 * * *"
+    - cron: "17 5 * * *"
   workflow_run:
-    # Backup trigger after live job sync; auto-apply enforces 08:00-20:59 IST & daily cap of 8
-    workflows: ["NCR Live Jobs Pulse"]
+    # Backup trigger after either job sync or daily scout refresh; daily cap of 8 prevents double-sending
+    workflows: ["NCR Live Jobs Pulse", "NCR Startup Scout Refresh"]
     types: [completed]
   workflow_dispatch:
     inputs:
