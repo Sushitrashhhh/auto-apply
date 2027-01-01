@@ -1,15 +1,9 @@
 import {
-  classifyViableOutreachEmail,
-  hasDeliverableMx,
   isEmailDeprecated,
   registerDeprecatedEmails,
 } from "@/lib/email-filter";
+import { evaluateOutreachCandidate } from "@/lib/email-verifier";
 import { prisma } from "@/lib/prisma";
-import {
-  isAggregatorCompanyName,
-  isBigMncCompany,
-  isEntryLevelOrInternSoftwareRole,
-} from "@/lib/role-filter";
 
 export const DEPRECATED_EMAIL_TAG = "deprecated_blocked_email";
 
@@ -95,16 +89,14 @@ export async function sweepAndDeprecateInvalidQueued(): Promise<number> {
   });
   let deprecatedCount = 0;
   for (const app of queued) {
-    const emailBlocked =
-      isEmailDeprecated(app.targetEmail) ||
-      !classifyViableOutreachEmail(app.targetEmail) ||
-      !(await hasDeliverableMx(app.targetEmail));
-    const isFundedCold = app.matchReasons.includes("funded_cold_outreach");
-    const roleOrCompanyBlocked =
-      isBigMncCompany(app.companyName) ||
-      isAggregatorCompanyName(app.companyName) ||
-      (!isFundedCold && !isEntryLevelOrInternSoftwareRole(app.roleTitle, app.companyName));
-    if (!emailBlocked && !roleOrCompanyBlocked) continue;
+    const check = await evaluateOutreachCandidate({
+      companyName: app.companyName,
+      roleTitle: app.roleTitle,
+      targetEmail: app.targetEmail,
+      matchReasons: app.matchReasons,
+    });
+    const emailBlocked = isEmailDeprecated(app.targetEmail) || check.emailInvalid;
+    if (check.ok && !emailBlocked) continue;
 
     const reasons =
       emailBlocked && !app.matchReasons.includes(DEPRECATED_EMAIL_TAG)
@@ -114,6 +106,7 @@ export async function sweepAndDeprecateInvalidQueued(): Promise<number> {
       where: { id: app.id },
       data: { status: "skipped", followUpAt: null, matchReasons: reasons },
     });
+    console.log(`Sweep skipped ${app.targetEmail} (${app.companyName}): ${check.reason}`);
     deprecatedCount += 1;
   }
   return deprecatedCount;

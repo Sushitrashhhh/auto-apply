@@ -41,6 +41,10 @@ const BLOCKED_EXACT_EMAILS = new Set([
   "contact@revnzo.com",
   "hello@merakilabs.com",
   "contactus@cognecto.com",
+  "hr@perfectinfosystems.com",
+  "contact@vortizoai.com",
+  "team@hyresnap.com",
+  "contact@warewe.com",
 ]);
 
 const runtimeDeprecatedEmails = new Set<string>();

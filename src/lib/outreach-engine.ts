@@ -1,9 +1,9 @@
 import type { MasterProfile } from "@prisma/client";
 import {
-  hasDeliverableMx,
   pickBestViableEmails,
   type ClassifiedEmail,
 } from "@/lib/email-filter";
+import { verifyEmailDeliverable } from "@/lib/email-verifier";
 import { parseMatchScore } from "@/lib/outreach-scoring";
 import type {
   ResumeExperience,
@@ -77,8 +77,9 @@ function asExperience(val: unknown): ResumeExperience[] {
     .filter((e) => e.role || e.company);
 }
 
-async function hasValidMxRecord(email: string): Promise<boolean> {
-  return hasDeliverableMx(email);
+async function hasDeliverableEmail(email: string): Promise<boolean> {
+  const res = await verifyEmailDeliverable(email);
+  return res.status !== "invalid";
 }
 
 function isCompanyDomainMatch(email: string, companyHost: string): boolean {
@@ -124,14 +125,52 @@ function normalizeObfuscatedEmails(html: string): string {
     .replace(/\s*(?:\[dot\]|\(dot\))\s*/gi, ".");
 }
 
-function extractEmailsFromPage(page: { finalUrl: string; html: string }, rawFound: Map<string, string>) {
-  const matches = page.html.match(EMAIL_REGEX) ?? [];
-  for (const em of matches) {
-    const low = em.toLowerCase();
-    if (!rawFound.has(low)) rawFound.set(low, page.finalUrl);
+function stripNoiseFromHtml(html: string): string {
+  return html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ");
+}
+
+function recordFoundEmail(
+  rawFound: Map<string, string>,
+  mailtoFound: Set<string>,
+  rawEmail: string,
+  sourceUrl: string,
+  fromMailto: boolean
+) {
+  const low = rawEmail.toLowerCase().trim();
+  if (!low || !low.includes("@")) return;
+  if (fromMailto) {
+    mailtoFound.add(low);
+    // Prefer an explicit mailto:/cfemail source URL over an earlier raw-text match
+    rawFound.set(low, sourceUrl);
+    return;
+  }
+  if (!rawFound.has(low)) rawFound.set(low, sourceUrl);
+}
+
+function extractEmailsFromPage(
+  page: { finalUrl: string; html: string },
+  rawFound: Map<string, string>,
+  mailtoFound: Set<string>
+) {
+  const mailtoRe = /href=["']mailto:([^"'?#\s>]+)/gi;
+  let mm: RegExpExecArray | null;
+  while ((mm = mailtoRe.exec(page.html)) !== null) {
+    const cleaned = decodeURIComponent(mm[1] ?? "").trim();
+    const matches = cleaned.match(EMAIL_REGEX) ?? [];
+    for (const em of matches) {
+      recordFoundEmail(rawFound, mailtoFound, em, page.finalUrl, true);
+    }
   }
   for (const em of decodeCfEmails(page.html)) {
-    if (!rawFound.has(em)) rawFound.set(em, page.finalUrl);
+    recordFoundEmail(rawFound, mailtoFound, em, page.finalUrl, true);
+  }
+  const visibleHtml = stripNoiseFromHtml(page.html);
+  const matches = visibleHtml.match(EMAIL_REGEX) ?? [];
+  for (const em of matches) {
+    recordFoundEmail(rawFound, mailtoFound, em, page.finalUrl, false);
   }
 }
 
@@ -246,9 +285,9 @@ export async function discoverDeepOutreachTargets(
     "/about-us",
     "/people",
     "/engineering",
-    "/privacy",
   ];
   const rawFound = new Map<string, string>();
+  const mailtoFound = new Set<string>();
   const extraUrls = new Set<string>();
   if (careersUrl) {
     try {
@@ -268,7 +307,7 @@ export async function discoverDeepOutreachTargets(
     const pages = await Promise.all(batch.map((p) => fetchHtmlPage(`${root}${p}`)));
     for (const page of pages) {
       if (!page) continue;
-      extractEmailsFromPage(page, rawFound);
+      extractEmailsFromPage(page, rawFound, mailtoFound);
       if (!githubOrg) {
         const ghMatch = page.html.match(/https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_-]+)/i);
         if (ghMatch?.[1] && !["orgs", "topics", "features", "marketplace"].includes(ghMatch[1].toLowerCase())) {
@@ -299,7 +338,7 @@ export async function discoverDeepOutreachTargets(
     .map(async (u) => {
       const page = await fetchHtmlPage(u);
       if (!page) return;
-      extractEmailsFromPage(page, rawFound);
+      extractEmailsFromPage(page, rawFound, mailtoFound);
     });
 
   if (githubOrg) {
@@ -308,13 +347,18 @@ export async function discoverDeepOutreachTargets(
   await Promise.all(extraTasks);
 
   const resolveTargetsFromFound = async () => {
-    const viable = pickBestViableEmails(Array.from(rawFound.keys())).filter((v) =>
-      isCompanyDomainMatch(v.email, host)
-    );
+    const viable = pickBestViableEmails(Array.from(rawFound.keys()))
+      .filter((v) => isCompanyDomainMatch(v.email, host))
+      .sort(
+        (a, b) =>
+          a.priority - b.priority ||
+          Number(mailtoFound.has(b.email)) - Number(mailtoFound.has(a.email)) ||
+          a.email.localeCompare(b.email)
+      );
     let fTarget: DeepOutreachTargets["firmTarget"] = null;
     let eTarget: DeepOutreachTargets["employeeTarget"] = null;
     for (const candidate of viable) {
-      if (!(await hasValidMxRecord(candidate.email))) continue;
+      if (!(await hasDeliverableEmail(candidate.email))) continue;
       const src = rawFound.get(candidate.email) ?? root;
       if (!fTarget && (candidate.category === "hiring_hr" || candidate.category === "general_startup")) {
         fTarget = { classified: candidate, sourceUrl: src };
@@ -345,7 +389,7 @@ export async function discoverDeepOutreachTargets(
     for (const page of subPages) {
       if (!page) continue;
       const before = rawFound.size;
-      extractEmailsFromPage(page, rawFound);
+      extractEmailsFromPage(page, rawFound, mailtoFound);
       if (rawFound.size > before) added = true;
     }
     if (added) {

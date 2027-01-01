@@ -4,6 +4,10 @@ import { prisma } from "@/lib/prisma";
 import { loadDeprecatedEmails } from "@/lib/email-deprecation";
 import { classifyViableOutreachEmail } from "@/lib/email-filter";
 import {
+  evaluateOutreachCandidate,
+  verifyEmailDeliverable,
+} from "@/lib/email-verifier";
+import {
   buildOutreachDedupIndex,
   checkDuplicateOutreach,
   registerOutreachInDedupIndex,
@@ -25,6 +29,7 @@ import {
 } from "@/lib/website-resolver";
 
 const DAILY_SAFE_CAP = Math.min(Number(process.env.OUTREACH_DAILY_CAP ?? "20") || 20, 30);
+const MIN_MATCH_SCORE = Number(process.env.OUTREACH_MIN_SCORE ?? "70") || 70;
 
 async function getSentTodayCount(): Promise<number> {
   const startOfDay = new Date();
@@ -270,6 +275,14 @@ export async function POST(request: NextRequest) {
         for (const item of pairList) {
           const verified = classifyViableOutreachEmail(item.target.classified.email);
           if (!verified) continue;
+          const gate = await evaluateOutreachCandidate({
+            companyName: op.startup.name,
+            roleTitle: op.title,
+            targetEmail: verified.email,
+            matchScore: tailored.matchScore,
+            minMatchScore: MIN_MATCH_SCORE,
+          });
+          if (!gate.ok) continue;
           if (
             checkDuplicateOutreach(dedupIndex, {
               startupId: op.startup.id,
@@ -363,6 +376,15 @@ export async function PATCH(request: NextRequest) {
           {
             error:
               "Email rejected: sales, customer support, generic info/contact, or placeholder emails are blocked to protect reply rates.",
+          },
+          { status: 400 }
+        );
+      }
+      const check = await verifyEmailDeliverable(classified.email);
+      if (check.status === "invalid") {
+        return Response.json(
+          {
+            error: `Email rejected (${check.reason}): domain has no working MX or mailbox does not exist.`,
           },
           { status: 400 }
         );

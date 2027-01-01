@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import nodemailer from "nodemailer";
-import { classifyViableOutreachEmail, hasDeliverableMx } from "@/lib/email-filter";
+import { classifyViableOutreachEmail } from "@/lib/email-filter";
+import { verifyEmailDeliverable } from "@/lib/email-verifier";
 import {
   assertOutboundEmailAllowed,
   isOutreachDryRun,
@@ -101,9 +102,10 @@ export async function sendOutreachEmail(params: {
       `Blocked non-viable email (${params.to}): sales, support, or generic contact addresses are disallowed.`
     );
   }
-  if (!(await hasDeliverableMx(viable.email))) {
+  const check = await verifyEmailDeliverable(viable.email);
+  if (check.status === "invalid") {
     throw new Error(
-      `Blocked undeliverable email (${viable.email}): missing, null, or disabled MX records.`
+      `Blocked undeliverable email (${viable.email}): ${check.reason}.`
     );
   }
 

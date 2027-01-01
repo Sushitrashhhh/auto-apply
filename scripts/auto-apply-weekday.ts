@@ -12,8 +12,10 @@ import {
 } from "../src/lib/email-deprecation";
 import {
   classifyViableOutreachEmail,
-  hasDeliverableMx,
 } from "../src/lib/email-filter";
+import {
+  evaluateOutreachCandidate,
+} from "../src/lib/email-verifier";
 import {
   renderTailoredResumePdf,
   sendOutreachEmail,
@@ -616,6 +618,19 @@ async function main() {
       for (const item of pairList) {
         const verified = classifyViableOutreachEmail(item.target.classified.email);
         if (!verified) continue;
+        const gate = await evaluateOutreachCandidate({
+          companyName: op.startup.name,
+          roleTitle: op.title,
+          targetEmail: verified.email,
+          matchScore: tailored.matchScore,
+          minMatchScore: MIN_MATCH_SCORE,
+        });
+        if (!gate.ok) {
+          console.log(
+            `Skipped pre-queue ${verified.email} (${op.startup.name} - ${op.title}): ${gate.reason}`
+          );
+          continue;
+        }
         const dupReason = checkDuplicateOutreach(dedupIndex, {
           startupId: op.startup.id,
           jobOpeningId: op.id,
@@ -729,6 +744,16 @@ async function main() {
         }
         const verified = classifyViableOutreachEmail(pickedTarget.classified.email);
         if (!verified) continue;
+        const gate = await evaluateOutreachCandidate({
+          companyName: s.name,
+          roleTitle: "Software / AI Engineering Intern (Cold Outreach)",
+          targetEmail: verified.email,
+          matchReasons: [FUNDED_COLD_TAG],
+        });
+        if (!gate.ok) {
+          console.log(`Skipped pre-queue funded ${verified.email} (${s.name}): ${gate.reason}`);
+          continue;
+        }
         if (
           checkDuplicateOutreach(dedupIndex, {
             startupId: s.id,
@@ -947,20 +972,29 @@ async function main() {
     for (const app of readyToSend) {
       if (runRemaining <= 0) break;
       const isFundedCold = app.matchReasons.includes(FUNDED_COLD_TAG);
-      if (
-        isBigMncCompany(app.companyName) ||
-        isAggregatorCompanyName(app.companyName) ||
-        (!isFundedCold && !isEntryLevelOrInternSoftwareRole(app.roleTitle, app.companyName)) ||
-        !classifyViableOutreachEmail(app.targetEmail) ||
-        !(await hasDeliverableMx(app.targetEmail))
-      ) {
+      const sendGate = await evaluateOutreachCandidate({
+        companyName: app.companyName,
+        roleTitle: app.roleTitle,
+        targetEmail: app.targetEmail,
+        matchReasons: app.matchReasons,
+        matchScore: app.matchScore,
+        minMatchScore: MIN_MATCH_SCORE,
+      });
+      if (!sendGate.ok) {
         if (DRY_RUN) {
-          console.log(`[DRY RUN] Would skip invalid row: ${app.targetEmail} | ${app.companyName} - ${app.roleTitle}`);
+          console.log(
+            `[DRY RUN] Would skip invalid row (${sendGate.reason}): ${app.targetEmail} | ${app.companyName} - ${app.roleTitle}`
+          );
         } else {
+          const nextReasons =
+            sendGate.emailInvalid && !app.matchReasons.includes(DEPRECATED_EMAIL_TAG)
+              ? [...app.matchReasons, DEPRECATED_EMAIL_TAG]
+              : app.matchReasons;
           await prisma.outreachApplication.update({
             where: { id: app.id },
-            data: { status: "skipped" },
+            data: { status: "skipped", followUpAt: null, matchReasons: nextReasons },
           });
+          console.log(`Skipped at send time (${sendGate.reason}): ${app.targetEmail} | ${app.companyName}`);
         }
         continue;
       }
@@ -1075,11 +1109,13 @@ async function main() {
     let dryRunFollowUps = 0;
     for (const app of dueFollowUps) {
       if (followUpRunRemaining <= 0 || dryRunFollowUps >= followUpRunRemaining) break;
-      if (isBigMncCompany(app.companyName)) continue;
-      if (isAggregatorCompanyName(app.companyName)) continue;
-      if (!isEntryLevelOrInternSoftwareRole(app.roleTitle, app.companyName)) continue;
-      if (!classifyViableOutreachEmail(app.targetEmail)) continue;
-      if (!(await hasDeliverableMx(app.targetEmail))) continue;
+      const followGate = await evaluateOutreachCandidate({
+        companyName: app.companyName,
+        roleTitle: app.roleTitle,
+        targetEmail: app.targetEmail,
+        matchReasons: app.matchReasons,
+      });
+      if (!followGate.ok) continue;
       const followSubject = `Re: ${app.coverSubject}`;
       const followBody = [
         `Hi ${app.companyName} team,`,

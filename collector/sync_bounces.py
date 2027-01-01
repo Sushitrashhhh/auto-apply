@@ -29,6 +29,13 @@ PHRASE_RE = re.compile(
     r"\s*([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,})",
     re.IGNORECASE | re.DOTALL,
 )
+HARD_BOUNCE_RE = re.compile(
+    r"Address not found|NoSuchUser|does not exist|no such user|user unknown|"
+    r"unknown user|mailbox unavailable|account (?:is )?disabled|"
+    r"couldn't be found|invalid mailbox|5\.1\.1\b|5\.1\.0\b|5\.1\.10\b|"
+    r"Recipient address rejected(?::\s*(?:User unknown|No such user|Mailbox not found|Invalid))?",
+    re.IGNORECASE,
+)
 GOOGLE_SENDER_BLOCK_RE = re.compile(
     r"support\.google\.com/mail/answer/69585|appears suspicious and wasn't delivered",
     re.IGNORECASE,
@@ -37,6 +44,72 @@ RELAY_SENDER_BLOCK_RE = re.compile(
     r"\[CSR\]\s*Account blocked|console\.mailchannels\.net/insights/bounce",
     re.IGNORECASE,
 )
+
+
+def classify_dsn_message(
+    body: str, own_address: str = ""
+) -> tuple[str, set[str]]:
+    """Classify a mailer-daemon DSN body into ('bounced' | 'google_block' | 'relay_block', recipients).
+
+    Genuine recipient hard bounces (e.g. Address not found / NoSuchUser / 5.1.1) always
+    take precedence over sender-side block notices.
+    """
+    is_hard_bounce = bool(HARD_BOUNCE_RE.search(body))
+    is_google_block = bool(GOOGLE_SENDER_BLOCK_RE.search(body))
+    is_relay_block = bool(RELAY_SENDER_BLOCK_RE.search(body))
+
+    recipients: set[str] = set()
+    own_low = own_address.strip().lower()
+    for pattern in (FINAL_RECIPIENT_RE, PHRASE_RE):
+        for match in pattern.finditer(body):
+            addr = match.group(1).strip().lower()
+            if addr and addr != own_low:
+                recipients.add(addr)
+
+    if is_hard_bounce:
+        return "bounced", recipients
+    if is_google_block:
+        return "google_block", recipients
+    if is_relay_block:
+        return "relay_block", recipients
+    return "bounced", recipients
+
+
+def aggregate_dsn_results(
+    entries: list[tuple[str, datetime.datetime | None]],
+    own_address: str = "",
+    cooldown_hours: int = 6,
+    now_utc: datetime.datetime | None = None,
+) -> dict[str, object]:
+    bounced: set[str] = set()
+    sender_blocked: set[str] = set()
+    latest_google_block: datetime.datetime | None = None
+    ref_now = now_utc or datetime.datetime.now(datetime.timezone.utc)
+
+    for body, msg_dt in entries:
+        kind, recipients = classify_dsn_message(body, own_address=own_address)
+        if kind == "google_block" and msg_dt is not None:
+            if latest_google_block is None or msg_dt > latest_google_block:
+                latest_google_block = msg_dt
+        if kind in ("google_block", "relay_block"):
+            sender_blocked.update(recipients)
+        else:
+            bounced.update(recipients)
+
+    recent_block = False
+    if latest_google_block is not None:
+        age_hours = (ref_now - latest_google_block).total_seconds() / 3600.0
+        recent_block = age_hours < cooldown_hours
+
+    # Hard bounces always take precedence over any earlier sender/relay block for the same address.
+    return {
+        "bounced": sorted(bounced),
+        "sender_blocked": sorted(sender_blocked - bounced),
+        "recent_sender_block": recent_block,
+        "latest_sender_block_at": (
+            latest_google_block.isoformat() if latest_google_block else None
+        ),
+    }
 
 
 def _extract_body(msg: email.message.Message) -> str:
@@ -81,10 +154,7 @@ def fetch_bounces(days: int = 14, cooldown_hours: int = 6) -> dict[str, object]:
             "latest_sender_block_at": None,
         }
 
-    bounced: set[str] = set()
-    sender_blocked: set[str] = set()
-    latest_google_block: datetime.datetime | None = None
-    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    entries: list[tuple[str, datetime.datetime | None]] = []
     since = (datetime.date.today() - datetime.timedelta(days=days)).strftime("%d-%b-%Y")
     mailbox = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=15)
     try:
@@ -103,42 +173,18 @@ def fetch_bounces(days: int = 14, cooldown_hours: int = 6) -> dict[str, object]:
             if ftyp != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
                 continue
             msg = email.message_from_bytes(msg_data[0][1])
-            body = _extract_body(msg)
-
-            is_google_block = bool(GOOGLE_SENDER_BLOCK_RE.search(body))
-            is_relay_block = bool(RELAY_SENDER_BLOCK_RE.search(body))
-            is_sender_block = is_google_block or is_relay_block
-
-            if is_google_block:
-                msg_dt = _parse_msg_utc(msg)
-                if msg_dt and (latest_google_block is None or msg_dt > latest_google_block):
-                    latest_google_block = msg_dt
-
-            target_set = sender_blocked if is_sender_block else bounced
-            for pattern in (FINAL_RECIPIENT_RE, PHRASE_RE):
-                for match in pattern.finditer(body):
-                    addr = match.group(1).strip().lower()
-                    if addr and addr != user.lower():
-                        target_set.add(addr)
+            entries.append((_extract_body(msg), _parse_msg_utc(msg)))
     finally:
         try:
             mailbox.logout()
         except Exception:
             pass
 
-    recent_block = False
-    if latest_google_block is not None:
-        age_hours = (now_utc - latest_google_block).total_seconds() / 3600.0
-        recent_block = age_hours < cooldown_hours
-
-    return {
-        "bounced": sorted(bounced - sender_blocked),
-        "sender_blocked": sorted(sender_blocked),
-        "recent_sender_block": recent_block,
-        "latest_sender_block_at": (
-            latest_google_block.isoformat() if latest_google_block else None
-        ),
-    }
+    return aggregate_dsn_results(
+        entries,
+        own_address=user,
+        cooldown_hours=cooldown_hours,
+    )
 
 
 def main() -> None:
