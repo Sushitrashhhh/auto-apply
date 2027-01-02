@@ -2689,3 +2689,389 @@ def collect_instahyre(
     logs.append(f"[instahyre] extracted {len(seen_urls)} NCR tech roles -> {len(records_by_norm)} companies")
     metrics["instahyre"] = stat
     return list(records_by_norm.values())
+
+
+GLOBAL_INTERN_TITLE_RE = re.compile(
+    r"\b(intern|internship|interns|trainee|apprentice|co[\s-]?op|werkstudent|working\s+student)\b",
+    re.IGNORECASE,
+)
+GLOBAL_TECH_DOMAIN_RE = re.compile(
+    r"\b(software|sde|swe|developer|backend|back[\s-]?end|frontend|front[\s-]?end|full[\s-]?stack|fullstack|ai|ml|machine\s+learning|deep\s+learning|genai|generative\s+ai|llm|nlp|computer\s+vision|data\s+scien\w*|data\s+engineer\w*|python|golang|rust|cloud|devops|platform|engineer)\b",
+    re.IGNORECASE,
+)
+GLOBAL_NON_TECH_RE = re.compile(
+    r"\b(mechanical|civil|electrical|chemical|biotech|pharma|clinical|sales|marketing|finance|accounting|audit|tax|legal|hr|human\s+resources|recruit\w*|supply\s+chain|logistics|procurement|content|graphic\s+design|video\s+edit|customer\s+support|operations|hardware|pcb|manufacturing)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_global_sde_ml_ai_intern(title: str) -> bool:
+    if not title or len(title) < 5:
+        return False
+    if not GLOBAL_INTERN_TITLE_RE.search(title):
+        return False
+    if GLOBAL_NON_TECH_RE.search(title):
+        return False
+    return bool(GLOBAL_TECH_DOMAIN_RE.search(title))
+
+
+def collect_linkedin_global_interns(
+    client: httpx.Client,
+    cities: List[str],
+    query: str,
+    logs: List[str],
+    metrics: Dict[str, Any],
+) -> List[StartupRecord]:
+    """Collect live US, UK, and Europe SDE / ML / AI intern postings from LinkedIn guest jobs API."""
+    target_regions = [
+        r for r in ("United States", "United Kingdom", "Europe") if not cities or r in cities
+    ]
+    stat: Dict[str, Any] = {
+        "source": "linkedin_global_interns",
+        "url": "https://www.linkedin.com/jobs/",
+        "status": "ok",
+        "discovered": 0,
+        "extracted": 0,
+        "failed": 0,
+    }
+    if not target_regions:
+        metrics["linkedin_global_interns"] = stat
+        return []
+
+    endpoint = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
+    if query.strip():
+        search_terms = [clean_text(t) for t in query.split(",") if clean_text(t)][:4]
+    else:
+        search_terms = [
+            "software engineer intern",
+            "machine learning intern",
+            "ai intern",
+        ]
+
+    records_by_norm: Dict[str, StartupRecord] = {}
+    seen_urls: set[str] = set()
+    today_iso = datetime.now(timezone.utc).date().isoformat()
+    req_idx = 0
+
+    for region in target_regions:
+        for term in search_terms:
+            if req_idx > 0:
+                time.sleep(2.6)
+            req_idx += 1
+            try:
+                params = {
+                    "keywords": term,
+                    "location": region,
+                    "f_TPR": "r604800",
+                    "sortBy": "DD",
+                    "start": "0",
+                }
+                resp = client.get(endpoint, params=params, timeout=12.0, follow_redirects=True)
+                if resp.status_code == 429:
+                    time.sleep(5.0)
+                    resp = client.get(endpoint, params=params, timeout=12.0, follow_redirects=True)
+                if resp.status_code != 200:
+                    stat["failed"] += 1
+                    logs.append(f"[linkedin_global_interns:{region}:{term}] HTTP {resp.status_code}")
+                    continue
+
+                soup = BeautifulSoup(resp.text, "lxml")
+                cards = soup.select("li")
+                stat["discovered"] += len(cards)
+
+                for li in cards:
+                    t_el = li.select_one(".base-search-card__title")
+                    c_el = li.select_one(".base-search-card__subtitle")
+                    l_el = li.select_one(".job-search-card__location")
+                    d_el = li.select_one("time")
+                    a_el = li.select_one("a.base-card__full-link, a[href*='/jobs/view/']")
+
+                    title = clean_text(t_el.get_text(" ", strip=True)) if t_el else ""
+                    company = clean_text(c_el.get_text(" ", strip=True)) if c_el else ""
+                    raw_loc = clean_text(l_el.get_text(" ", strip=True)) if l_el else region
+                    posted_date = (
+                        parse_date_to_iso(d_el.get("datetime"))
+                        if d_el and d_el.get("datetime")
+                        else today_iso
+                    )
+                    raw_href = (a_el.get("href") or "").strip() if a_el else ""
+                    job_url = raw_href.split("?")[0] if raw_href else ""
+
+                    if not title or not company or not job_url or job_url in seen_urls:
+                        continue
+                    if not _is_global_sde_ml_ai_intern(title):
+                        continue
+
+                    seen_urls.add(job_url)
+                    norm = normalize_company_name(company)
+                    if not norm:
+                        continue
+
+                    role_type = _infer_tech_role_type(title)
+                    industry = "AI & SaaS" if role_type == "ai_ml" else (detect_industry(title) or "Software & Tech")
+                    job = JobRecord(
+                        title=title,
+                        roleType=role_type,
+                        sourceUrl=stat["url"],
+                        classification="verified_active",
+                        location=raw_loc or region,
+                        url=job_url,
+                        postedDate=posted_date,
+                    )
+                    if norm in records_by_norm:
+                        rec = records_by_norm[norm]
+                        if not any(j.url == job.url for j in rec.openings):
+                            rec.openings.append(job)
+                    else:
+                        rec = StartupRecord(
+                            name=company,
+                            location=region,
+                            industry=industry,
+                            description=f"Live LinkedIn {region} intern posting: {title} ({raw_loc})",
+                            careersUrl=job_url,
+                            operatingStatus="verified_active",
+                            openings=[job],
+                            sourceUrls=[stat["url"], job_url],
+                        )
+                        rec.set_field_source("location", job_url, "third_party")
+                        records_by_norm[norm] = rec
+            except Exception as exc:
+                stat["failed"] += 1
+                logs.append(f"[linkedin_global_interns:{region}:{term}] error: {exc}")
+
+    stat["extracted"] = len(records_by_norm)
+    logs.append(
+        f"[linkedin_global_interns] scanned {stat['discovered']} US/UK/EU cards -> {len(records_by_norm)} startups ({len(seen_urls)} intern jobs)"
+    )
+    metrics["linkedin_global_interns"] = stat
+    return list(records_by_norm.values())
+
+
+UK_CITY_RE = re.compile(
+    r"\b(united kingdom|uk|london|manchester|cambridge|oxford|edinburgh|bristol|birmingham|leeds|glasgow)\b",
+    re.IGNORECASE,
+)
+
+
+def collect_arbeitnow_eu_interns(
+    client: httpx.Client,
+    cities: List[str],
+    query: str,
+    logs: List[str],
+    metrics: Dict[str, Any],
+) -> List[StartupRecord]:
+    """Collect active Europe and UK SDE / ML / AI internships from Arbeitnow's public job board API."""
+    want_eu = not cities or "Europe" in cities or "United Kingdom" in cities
+    url = "https://www.arbeitnow.com/api/job-board-api"
+    stat: Dict[str, Any] = {
+        "source": "arbeitnow_eu_interns",
+        "url": url,
+        "status": "ok",
+        "discovered": 0,
+        "extracted": 0,
+        "failed": 0,
+    }
+    if not want_eu:
+        metrics["arbeitnow_eu_interns"] = stat
+        return []
+
+    records_by_norm: Dict[str, StartupRecord] = {}
+    q_lower = query.strip().lower()
+    today_iso = datetime.now(timezone.utc).date().isoformat()
+
+    try:
+        resp = client.get(url, timeout=15.0)
+        if resp.status_code != 200:
+            stat["status"] = "failed"
+            stat["failed"] = 1
+            metrics["arbeitnow_eu_interns"] = stat
+            return []
+
+        items = resp.json().get("data") or []
+        stat["discovered"] = len(items)
+        for item in items:
+            title = clean_text(item.get("title"))
+            company = clean_text(item.get("company_name"))
+            raw_loc = clean_text(item.get("location")) or "Europe"
+            job_url = clean_text(item.get("url"))
+            if not title or not company or not job_url:
+                continue
+            if not _is_global_sde_ml_ai_intern(title):
+                continue
+            if q_lower and q_lower not in f"{title} {company} {raw_loc}".lower():
+                continue
+
+            region = "United Kingdom" if UK_CITY_RE.search(raw_loc) else "Europe"
+            if cities and region not in cities:
+                continue
+
+            norm = normalize_company_name(company)
+            if not norm:
+                continue
+
+            created_ts = item.get("created_at")
+            posted_date = today_iso
+            if isinstance(created_ts, (int, float)) and created_ts > 0:
+                posted_date = datetime.fromtimestamp(created_ts, tz=timezone.utc).date().isoformat()
+
+            role_type = _infer_tech_role_type(title)
+            industry = "AI & SaaS" if role_type == "ai_ml" else (detect_industry(title) or "Software & Tech")
+            job = JobRecord(
+                title=title,
+                roleType=role_type,
+                sourceUrl=url,
+                classification="verified_active",
+                location=raw_loc,
+                url=job_url,
+                postedDate=posted_date,
+            )
+            if norm in records_by_norm:
+                rec = records_by_norm[norm]
+                if not any(j.url == job.url for j in rec.openings):
+                    rec.openings.append(job)
+            else:
+                rec = StartupRecord(
+                    name=company,
+                    location=region,
+                    industry=industry,
+                    description=f"Arbeitnow {region} intern listing: {title} ({raw_loc})",
+                    careersUrl=job_url,
+                    operatingStatus="verified_active",
+                    openings=[job],
+                    sourceUrls=[url, job_url],
+                )
+                rec.set_field_source("location", job_url, "third_party")
+                records_by_norm[norm] = rec
+    except Exception as exc:
+        stat["failed"] += 1
+        logs.append(f"[arbeitnow_eu_interns] error: {exc}")
+
+    stat["extracted"] = len(records_by_norm)
+    logs.append(f"[arbeitnow_eu_interns] scanned {stat['discovered']} EU/UK listings -> {len(records_by_norm)} startups")
+    metrics["arbeitnow_eu_interns"] = stat
+    return list(records_by_norm.values())
+
+
+US_LOC_RE = re.compile(
+    r"\b(united states|usa|san francisco|new york|nyc|seattle|austin|boston|los angeles|palo alto|mountain view|menlo park|chicago|denver|atlanta|miami|,\s*(?:ca|ny|wa|tx|ma|il|co|ga|fl))\b",
+    re.IGNORECASE,
+)
+EU_LOC_RE = re.compile(
+    r"\b(europe|germany|france|netherlands|spain|sweden|switzerland|ireland|poland|portugal|italy|denmark|finland|norway|austria|belgium|berlin|paris|amsterdam|munich|zurich|stockholm|dublin|madrid|barcelona|lisbon)\b",
+    re.IGNORECASE,
+)
+
+
+def collect_yc_global_hiring(
+    client: httpx.Client,
+    cities: List[str],
+    user_query: str,
+    logs: List[str],
+    metrics: Dict[str, Any],
+) -> List[StartupRecord]:
+    """Collect active hiring YC startups across US, UK, and Europe for SDE / ML / AI outreach."""
+    wanted_regions = [
+        r for r in ("United States", "United Kingdom", "Europe") if r in cities
+    ]
+    url = "https://yc-oss.github.io/api/companies/all.json"
+    stat: Dict[str, Any] = {
+        "source": "yc_global_hiring",
+        "url": url,
+        "status": "completed",
+        "discovered": 0,
+        "extracted": 0,
+        "failed": 0,
+    }
+    if not wanted_regions:
+        metrics["yc_global_hiring"] = stat
+        return []
+
+    records: List[StartupRecord] = []
+    q_lower = user_query.strip().lower()
+    try:
+        resp = client.get(url, timeout=20.0)
+        if resp.status_code != 200:
+            stat["status"] = "failed"
+            stat["failed"] = 1
+            metrics["yc_global_hiring"] = stat
+            return []
+
+        all_companies = resp.json()
+        stat["discovered"] = len(all_companies)
+        for item in reversed(all_companies):
+            if clean_text(item.get("status")).lower() != "active":
+                continue
+            if item.get("isHiring") is not True:
+                continue
+
+            loc_str = item.get("all_locations") or ""
+            if UK_CITY_RE.search(loc_str):
+                region = "United Kingdom"
+            elif EU_LOC_RE.search(loc_str):
+                region = "Europe"
+            elif US_LOC_RE.search(loc_str):
+                region = "United States"
+            else:
+                continue
+            if region not in wanted_regions:
+                continue
+
+            name = clean_text(item.get("name"))
+            if not name:
+                continue
+            one_liner = clean_text(item.get("one_liner"))
+            long_desc = clean_text(item.get("long_description"))
+            desc = one_liner or (long_desc[:320] if long_desc else None)
+            if q_lower and q_lower not in f"{name} {desc or ''} {loc_str}".lower():
+                continue
+
+            ind_raw = f"{item.get('industry') or ''} {item.get('subindustry') or ''} {' '.join(item.get('industries') or [])}"
+            industry = _map_industry(ind_raw)
+            website = normalize_website_url(item.get("website"))
+            yc_url = item.get("url") or "https://www.ycombinator.com/companies"
+            stage = clean_text(item.get("stage")) or "Accelerator"
+            is_ai = any(k in f"{ind_raw} {desc or ''}".lower() for k in ("ai", "machine learning", "ml", "llm", "data"))
+
+            rec = StartupRecord(
+                name=name,
+                location=region,
+                website=website,
+                industry=industry,
+                description=desc,
+                fundingStage=stage,
+                investors=["Y Combinator"],
+                operatingStatus="verified_active",
+                openings=[
+                    JobRecord(
+                        title="YC startup actively hiring (Software / AI / ML)",
+                        roleType="ai_ml" if is_ai else "swe",
+                        classification="potential_signal",
+                        location=loc_str or region,
+                        url=yc_url,
+                        sourceUrl=yc_url,
+                    )
+                ],
+                fundingEvents=[
+                    FundingEventRecord(
+                        stage=stage,
+                        investors=["Y Combinator"],
+                        sourceUrl=yc_url,
+                        sourceName="ycombinator.com",
+                    )
+                ],
+                sourceUrls=[yc_url],
+            )
+            rec.set_field_source("location", yc_url, "third_party")
+            if website:
+                rec.set_field_source("website", yc_url, "third_party")
+            records.append(rec)
+            if len(records) >= 120:
+                break
+    except Exception as exc:
+        stat["failed"] += 1
+        logs.append(f"[yc_global_hiring] error: {exc}")
+
+    stat["extracted"] = len(records)
+    logs.append(f"[yc_global_hiring] extracted {len(records)} active hiring YC startups across {', '.join(wanted_regions)}")
+    metrics["yc_global_hiring"] = stat
+    return records

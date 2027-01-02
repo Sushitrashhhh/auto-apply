@@ -14,6 +14,14 @@ NCR_CITIES = [
     "Greater Noida",
 ]
 
+GLOBAL_INTERN_REGIONS = [
+    "United States",
+    "United Kingdom",
+    "Europe",
+]
+
+ALL_SCOUT_LOCATIONS = NCR_CITIES + GLOBAL_INTERN_REGIONS
+
 CITY_PATTERNS = [
     ("Greater Noida", re.compile(r"\bgreater\s+noida\b", re.IGNORECASE)),
     ("Gurugram", re.compile(r"\b(gurugram|gurgaon)\b", re.IGNORECASE)),

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       cities:
-        description: "Comma-separated NCR cities"
+        description: "Comma-separated NCR cities and/or US, UK, Europe"
         required: false
-        default: "Delhi,Gurugram,Noida,Faridabad,Greater Noida"
+        default: "Delhi,Gurugram,Noida,Faridabad,Greater Noida,United States,United Kingdom,Europe"
       query:
         description: "Optional job search term (e.g. backend intern)"
         required: false
@@ -22,7 +22,7 @@ concurrency:
 jobs:
   jobs-pulse:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
 
     steps:
       - name: Checkout repository

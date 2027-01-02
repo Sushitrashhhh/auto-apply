@@ -11,6 +11,7 @@ import httpx
 
 from enrichment import _extract_jobs_from_html, enrich_startup
 from models import (
+    ALL_SCOUT_LOCATIONS,
     NCR_CITIES,
     StartupRecord,
     extract_domain,
@@ -39,12 +40,15 @@ from sources_directories import (
     collect_indian_startup_map,
     collect_instahyre,
     collect_internshala,
+    collect_linkedin_global_interns,
     collect_linkedin_jobs,
+    collect_arbeitnow_eu_interns,
     collect_mantis,
     collect_unstop_jobs,
     collect_useastra,
     collect_wellfound,
     collect_yc_directory,
+    collect_yc_global_hiring,
     probe_restricted_sources,
 )
 
@@ -76,6 +80,9 @@ ALL_SOURCES = [
     "careerlift",
     "internshala",
     "instahyre",
+    "linkedin_global_interns",
+    "arbeitnow_eu_interns",
+    "yc_global_hiring",
 ]
 
 
@@ -266,7 +273,7 @@ def main() -> None:
     parser.add_argument("--output-file", default="")
     args = parser.parse_args()
 
-    cities = [c.strip() for c in args.cities.split(",") if c.strip() in NCR_CITIES]
+    cities = [c.strip() for c in args.cities.split(",") if c.strip() in ALL_SCOUT_LOCATIONS]
     if not cities:
         cities = list(NCR_CITIES)
     sources = [s.strip() for s in args.sources.split(",") if s.strip()]
@@ -450,6 +457,21 @@ def main() -> None:
             if "instahyre" in sources:
                 raw_records.extend(
                     collect_instahyre(client, cities, args.query, logs, source_metrics)
+                )
+
+            if "linkedin_global_interns" in sources:
+                raw_records.extend(
+                    collect_linkedin_global_interns(client, cities, args.query, logs, source_metrics)
+                )
+
+            if "arbeitnow_eu_interns" in sources:
+                raw_records.extend(
+                    collect_arbeitnow_eu_interns(client, cities, args.query, logs, source_metrics)
+                )
+
+            if "yc_global_hiring" in sources:
+                raw_records.extend(
+                    collect_yc_global_hiring(client, cities, args.query, logs, source_metrics)
                 )
 
             probe_restricted_sources(client, logs, source_metrics)

@@ -5,7 +5,7 @@ import path from "node:path";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { resolvePythonExecutable } from "@/lib/python-env";
-import { NCR_CITIES, SOURCES_CATALOG } from "@/lib/types";
+import { ALL_SCOUT_LOCATIONS, NCR_CITIES, SOURCES_CATALOG } from "@/lib/types";
 
 interface CollectorFundingEvent {
   stage?: string | null;
@@ -229,7 +229,7 @@ function mergeFieldSources(
 
 export async function executeScoutRun(rawParams: Partial<ScoutParams>) {
   const cities = (rawParams.cities ?? [...NCR_CITIES]).filter((c) =>
-    (NCR_CITIES as readonly string[]).includes(c)
+    (ALL_SCOUT_LOCATIONS as readonly string[]).includes(c)
   );
   const effectiveCities = cities.length > 0 ? cities : [...NCR_CITIES];
   const defaultSources = SOURCES_CATALOG.map((s) => s.id);

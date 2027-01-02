@@ -4,6 +4,7 @@ import {
   buildBatchConfirmationEmail,
   getEmailPriorityRank,
   resolveBatchSlotForIstHour,
+  resolveNextPendingBatchSlot,
 } from "../src/lib/outreach-batches";
 
 describe("outreach-batches", () => {
@@ -16,6 +17,22 @@ describe("outreach-batches", () => {
     assert.equal(resolveBatchSlotForIstHour(12), "batch_12_ist");
     assert.equal(resolveBatchSlotForIstHour(18), "batch_12_ist");
     assert.equal(resolveBatchSlotForIstHour(21), null);
+  });
+
+  it("picks the next uncompleted batch slot when delayed crons arrive in the afternoon", () => {
+    assert.equal(resolveNextPendingBatchSlot(6, []), null);
+    assert.equal(resolveNextPendingBatchSlot(8, []), "batch_08_ist");
+    assert.equal(resolveNextPendingBatchSlot(8, ["batch_08_ist"]), null);
+    assert.equal(resolveNextPendingBatchSlot(15, []), "batch_08_ist");
+    assert.equal(resolveNextPendingBatchSlot(15, ["batch_08_ist"]), "batch_10_ist");
+    assert.equal(
+      resolveNextPendingBatchSlot(15, ["batch_08_ist", "batch_10_ist"]),
+      "batch_12_ist"
+    );
+    assert.equal(
+      resolveNextPendingBatchSlot(18, ["batch_08_ist", "batch_10_ist", "batch_12_ist"]),
+      null
+    );
   });
 
   it("prioritizes direct founders ahead of HR, team, and generic addresses", () => {

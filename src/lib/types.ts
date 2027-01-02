@@ -6,6 +6,17 @@ export const NCR_CITIES = [
   "Greater Noida",
 ] as const;
 
+export const GLOBAL_INTERN_REGIONS = [
+  "United States",
+  "United Kingdom",
+  "Europe",
+] as const;
+
+export const ALL_SCOUT_LOCATIONS = [
+  ...NCR_CITIES,
+  ...GLOBAL_INTERN_REGIONS,
+] as const;
+
 export type NcrCity = (typeof NCR_CITIES)[number];
 
 export const SOURCES_CATALOG = [
@@ -36,6 +47,9 @@ export const SOURCES_CATALOG = [
   { id: "careerlift", label: "CareerLift (NCR & Remote Internships)" },
   { id: "internshala", label: "Internshala (NCR Tech Interns & Freshers)" },
   { id: "instahyre", label: "Instahyre (NCR Tech Roles)" },
+  { id: "linkedin_global_interns", label: "LinkedIn Live Internships (US / UK / Europe)" },
+  { id: "arbeitnow_eu_interns", label: "Arbeitnow Tech Internships (Europe / UK)" },
+  { id: "yc_global_hiring", label: "Y Combinator Hiring Startups (US / UK / Europe)" },
 ] as const;
 
 export interface FundingEventItem {

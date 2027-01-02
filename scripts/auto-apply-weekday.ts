@@ -24,7 +24,7 @@ import {
 import {
   buildBatchConfirmationEmail,
   getEmailPriorityRank,
-  resolveBatchSlotForIstHour,
+  resolveNextPendingBatchSlot,
 } from "../src/lib/outreach-batches";
 import {
   buildOutreachDedupIndex,
@@ -307,29 +307,28 @@ async function main() {
     return;
   }
 
-  const istSlot = resolveBatchSlotForIstHour(ist.hour);
-  const batchLabel =
-    process.env.FORCE_SEND_NOW === "true" && !istSlot ? "batch_manual" : (istSlot ?? "batch_manual");
   const dateIst = new Date(Date.now() + IST_OFFSET_MS).toISOString().slice(0, 10);
 
   await ensureDbConnected();
-  if (!DRY_RUN && process.env.FORCE_SEND_NOW !== "true" && istSlot) {
-    const alreadyRanSlot = await prisma.scoutRun.findFirst({
-      where: {
-        sources: { has: "outreach_batch" },
-        query: istSlot,
-        status: "completed",
-        startedAt: { gte: ist.startOfDayUtc },
-      },
-      select: { id: true, startedAt: true },
-    });
-    if (alreadyRanSlot) {
-      console.log(
-        `Batch slot ${istSlot} already completed today (${alreadyRanSlot.startedAt.toISOString()}). Skipping duplicate run.`
-      );
-      return;
-    }
+  const completedRunsToday = await prisma.scoutRun.findMany({
+    where: {
+      sources: { has: "outreach_batch" },
+      status: "completed",
+      startedAt: { gte: ist.startOfDayUtc },
+    },
+    select: { query: true },
+  });
+  const completedSlotsToday = completedRunsToday
+    .map((r) => r.query)
+    .filter((q): q is string => Boolean(q));
+  const nextPendingSlot = resolveNextPendingBatchSlot(ist.hour, completedSlotsToday);
+  if (!DRY_RUN && process.env.FORCE_SEND_NOW !== "true" && !nextPendingSlot) {
+    console.log(
+      `All eligible IST batch slots (${completedSlotsToday.join(", ") || "none"}) already completed today for IST hour=${ist.hour}. Skipping duplicate run.`
+    );
+    return;
   }
+  const batchLabel = nextPendingSlot ?? "batch_manual";
   const knownDeprecated = await loadDeprecatedEmails();
   console.log(`Loaded ${knownDeprecated.size} permanently deprecated email(s) into primary blocklist.`);
   const outreachEnabled = isOutreachEnabled();

@@ -21,7 +21,7 @@ const UNPAID_ROLE_RE =
   /\b(unpaid|non\s*paid|no\s+stipend|without\s+stipend)\b/i;
 
 const INTERN_LEVEL_RE =
-  /\b(intern|internship|interns|trainee|apprentice|apprenticeship|co\s*op|wintern)\b/i;
+  /\b(intern|internship|interns|trainee|apprentice|apprenticeship|co\s*op|wintern|werkstudent|working\s+student)\b/i;
 
 const STRICT_SENIOR_RE =
   /\b(senior|sr|staff|principal|lead|manager|director|vp|avp|head\s+of|architect|(?:engineer|developer)\s*(?:ii|iii|iv|ll|lll|2|3|4)|sde\s*(?:ii|iii|ll|lll|2|3)|l[23]|level\s*[234])\b/i;

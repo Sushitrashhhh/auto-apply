@@ -2,7 +2,7 @@ import "../src/lib/load-env";
 import { ensureDbConnected } from "../src/lib/prisma";
 import { pruneOldJobOpenings } from "../src/lib/prune-jobs";
 import { executeScoutRun } from "../src/lib/scout-runner";
-import { NCR_CITIES } from "../src/lib/types";
+import { ALL_SCOUT_LOCATIONS } from "../src/lib/types";
 
 export const LIVE_JOB_SOURCES = [
   "linkedin_jobs",
@@ -13,12 +13,14 @@ export const LIVE_JOB_SOURCES = [
   "careerlift",
   "internshala",
   "instahyre",
+  "linkedin_global_interns",
+  "arbeitnow_eu_interns",
 ];
 
 export async function runLiveJobsSync() {
   const cities = process.env.SCOUT_CITIES
     ? process.env.SCOUT_CITIES.split(",").map((s) => s.trim()).filter(Boolean)
-    : [...NCR_CITIES];
+    : [...ALL_SCOUT_LOCATIONS];
   const query = process.env.SCOUT_QUERY ?? "";
   const sinceDate = process.env.SCOUT_SINCE_DATE ?? "2026-06-01";
 
