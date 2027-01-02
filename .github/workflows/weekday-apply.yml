@@ -1,11 +1,13 @@
-name: NCR Daily Auto-Apply (8/10/12 IST)
+name: NCR Daily Auto-Apply (IST + EU/UK + US)
 
 on:
   schedule:
-    # 3 daily off-peak IST batches: ~08:07 AM, 10:07 AM, 12:07 PM IST (Mon-Sun)
+    # IST batches (~08:07, 10:07, 12:07 IST), UK/Europe morning (~09:37 GMT / 10:37 CET), US morning (~10:37 EST)
     - cron: "37 2 * * *"
     - cron: "37 4 * * *"
     - cron: "37 6 * * *"
+    - cron: "37 9 * * *"
+    - cron: "37 15 * * *"
   workflow_run:
     # Backup trigger after job sync or daily scout refresh; 1 batch per slot & 9/day cap prevent duplicates
     workflows: ["NCR Live Jobs Pulse", "NCR Startup Scout Refresh"]
@@ -15,7 +17,7 @@ on:
       daily_cap:
         description: "Max emails to send per day (1-30)"
         required: false
-        default: "9"
+        default: "12"
       dry_run:
         description: "Set true to test matching without sending emails"
         required: false
@@ -87,7 +89,7 @@ jobs:
 
       - name: Run Daily Tailored Outreach & Follow-ups
         env:
-          OUTREACH_DAILY_CAP: ${{ inputs.daily_cap || '9' }}
+          OUTREACH_DAILY_CAP: ${{ inputs.daily_cap || '12' }}
           OUTREACH_PER_RUN_CAP: "3"
           OUTREACH_FOLLOWUP_DAILY_CAP: "3"
           OUTREACH_FOLLOWUP_PER_RUN_CAP: "1"

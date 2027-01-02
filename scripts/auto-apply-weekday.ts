@@ -24,6 +24,8 @@ import {
 import {
   buildBatchConfirmationEmail,
   getEmailPriorityRank,
+  isActiveIstOutreachTime,
+  isWithinRegionOfficeHours,
   resolveNextPendingBatchSlot,
 } from "../src/lib/outreach-batches";
 import {
@@ -54,7 +56,7 @@ import {
   resolveAndSaveStartupWebsite,
 } from "../src/lib/website-resolver";
 
-const DAILY_CAP = Math.min(Number(process.env.OUTREACH_DAILY_CAP ?? "9") || 9, 30);
+const DAILY_CAP = Math.min(Number(process.env.OUTREACH_DAILY_CAP ?? "12") || 12, 30);
 const PER_RUN_CAP = Math.min(Math.max(Number(process.env.OUTREACH_PER_RUN_CAP ?? "3") || 3, 1), 15);
 const FOLLOWUP_DAILY_CAP = Math.min(Number(process.env.OUTREACH_FOLLOWUP_DAILY_CAP ?? "3") || 3, 15);
 const FOLLOWUP_PER_RUN_CAP = Math.min(
@@ -117,15 +119,17 @@ function shouldMarkScanMiss(): boolean {
 
 const IST_OFFSET_MS = 330 * 60 * 1000;
 
-function getIstClock(): { isWeekday: boolean; hour: number; startOfDayUtc: Date } {
+function getIstClock(): { isWeekday: boolean; hour: number; minute: number; startOfDayUtc: Date } {
   const istNow = new Date(Date.now() + IST_OFFSET_MS);
   const day = istNow.getUTCDay(); // 0 = Sun, 6 = Sat
   const hour = istNow.getUTCHours();
+  const minute = istNow.getUTCMinutes();
   const istMidnight = new Date(istNow);
   istMidnight.setUTCHours(0, 0, 0, 0);
   return {
     isWeekday: day >= 1 && day <= 5,
     hour,
+    minute,
     startOfDayUtc: new Date(istMidnight.getTime() - IST_OFFSET_MS),
   };
 }
@@ -300,10 +304,10 @@ async function main() {
     return;
   }
   if (
-    (ist.hour < 7 || ist.hour >= 21) &&
+    !isActiveIstOutreachTime(ist.hour, ist.minute) &&
     process.env.FORCE_SEND_NOW !== "true"
   ) {
-    console.log(`Outside IST daytime window (current IST hour=${ist.hour}; allowed 07-20). Skipping.`);
+    console.log(`Outside active IST/global outreach window (current IST ${ist.hour}:${String(ist.minute).padStart(2, "0")}; allowed 07:00-23:29). Skipping.`);
     return;
   }
 
@@ -321,7 +325,7 @@ async function main() {
   const completedSlotsToday = completedRunsToday
     .map((r) => r.query)
     .filter((q): q is string => Boolean(q));
-  const nextPendingSlot = resolveNextPendingBatchSlot(ist.hour, completedSlotsToday);
+  const nextPendingSlot = resolveNextPendingBatchSlot(ist.hour, completedSlotsToday, ist.minute);
   if (!DRY_RUN && process.env.FORCE_SEND_NOW !== "true" && !nextPendingSlot) {
     console.log(
       `All eligible IST batch slots (${completedSlotsToday.join(", ") || "none"}) already completed today for IST hour=${ist.hour}. Skipping duplicate run.`
@@ -939,9 +943,24 @@ async function main() {
         status: "queued",
         matchScore: { gte: MIN_MATCH_SCORE },
       },
+      include: {
+        startup: { select: { location: true } },
+      },
       orderBy: [{ matchScore: "desc" }, { createdAt: "asc" }],
-      take: Math.max(runRemaining * 6, 150),
+      take: Math.max(runRemaining * 10, 200),
     });
+
+    const ignoreTzWindow = process.env.IGNORE_TIMEZONE_WINDOW === "true";
+    const nowForTz = new Date();
+    const tzEligible = ignoreTzWindow
+      ? rawReady
+      : rawReady.filter((app) => isWithinRegionOfficeHours(app.startup?.location, nowForTz));
+    const heldForTimezone = rawReady.length - tzEligible.length;
+    if (heldForTimezone > 0) {
+      console.log(
+        `Timezone gate: ${tzEligible.length} queued app(s) are in local morning office hours right now (${heldForTimezone} held for their continent's morning).`
+      );
+    }
 
     // Prioritize founders/cto/ceo -> hiring_hr -> team/hello -> generic contact, then matchScore DESC
     const rankCompare = (a: (typeof rawReady)[number], b: (typeof rawReady)[number]) =>
@@ -958,10 +977,10 @@ async function main() {
       },
     });
     const fundedReserveLeft = Math.max(0, Math.min(FUNDED_COLD_RESERVE - fundedSentToday, runRemaining));
-    const fundedPool = rawReady
+    const fundedPool = tzEligible
       .filter((a) => a.matchReasons.includes(FUNDED_COLD_TAG))
       .sort(rankCompare);
-    const activePool = rawReady
+    const activePool = tzEligible
       .filter((a) => !a.matchReasons.includes(FUNDED_COLD_TAG))
       .sort(rankCompare);
     const reservedFunded = fundedPool.slice(0, fundedReserveLeft);

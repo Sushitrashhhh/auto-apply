@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   buildBatchConfirmationEmail,
   getEmailPriorityRank,
+  isWithinRegionOfficeHours,
   resolveBatchSlotForIstHour,
   resolveNextPendingBatchSlot,
 } from "../src/lib/outreach-batches";
@@ -30,9 +31,33 @@ describe("outreach-batches", () => {
       "batch_12_ist"
     );
     assert.equal(
-      resolveNextPendingBatchSlot(18, ["batch_08_ist", "batch_10_ist", "batch_12_ist"]),
+      resolveNextPendingBatchSlot(15, ["batch_08_ist", "batch_10_ist", "batch_12_ist"]),
+      "batch_eu_uk_morning"
+    );
+    assert.equal(
+      resolveNextPendingBatchSlot(21, ["batch_08_ist", "batch_10_ist", "batch_12_ist", "batch_eu_uk_morning"]),
+      "batch_us_morning"
+    );
+    assert.equal(
+      resolveNextPendingBatchSlot(23, ["batch_08_ist", "batch_10_ist", "batch_12_ist", "batch_eu_uk_morning", "batch_us_morning"], 35),
       null
     );
+  });
+
+  it("gates sends to morning office hours per continent", () => {
+    // 10:00 UTC = 15:30 IST, 10:00 GMT (UK), 11:00 CET (Europe), 05:00 EST (US)
+    const euUkMorning = new Date("2027-01-04T10:00:00Z");
+    assert.equal(isWithinRegionOfficeHours("United Kingdom", euUkMorning), true);
+    assert.equal(isWithinRegionOfficeHours("Europe", euUkMorning), true);
+    assert.equal(isWithinRegionOfficeHours("Delhi", euUkMorning), true);
+    assert.equal(isWithinRegionOfficeHours("United States", euUkMorning), false);
+
+    // 15:30 UTC = 21:00 IST, 15:30 GMT (UK), 16:30 CET (Europe), 10:30 EST (US)
+    const usMorning = new Date("2027-01-04T15:30:00Z");
+    assert.equal(isWithinRegionOfficeHours("United States", usMorning), true);
+    assert.equal(isWithinRegionOfficeHours("United Kingdom", usMorning), false);
+    assert.equal(isWithinRegionOfficeHours("Europe", usMorning), false);
+    assert.equal(isWithinRegionOfficeHours("Delhi", usMorning), false);
   });
 
   it("prioritizes direct founders ahead of HR, team, and generic addresses", () => {
